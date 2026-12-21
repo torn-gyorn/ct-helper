@@ -1,8 +1,8 @@
 // ==UserScript==
 // @name         Christmas Town Helper
 // @namespace    hardy.ct.helper
-// @version      3.1.1
-// @description  Live directions to Christmas Town finds, map highlights, prize tracking and minigame helpers.
+// @version      3.2.0
+// @description  Live directions to Christmas Town finds, combination chest suggestions, prize tracking and minigame helpers.
 // @author       Hardy [2131687] — Changes made by Gyorn
 // @match        https://www.torn.com/christmas_town.php*
 // @noframes
@@ -33,9 +33,238 @@
     let garlandStart;
     let garlandEvents;
     let chirp;
-    const options = { "checkbox": { "items": { "name": "Highlight Items", "def": "yes", "color": "#e4e461" }, "gold_chest": { "name": "Highlight Golden Chests", "def": "yes", "color": "#e4e461" }, "silver_chest": { "name": "Highlight Silver Chests", "def": "yes", "color": "#e4e461" }, "bronze_chest": { "name": "Highlight Bronze Chests", "def": "yes", "color": "#e4e461" }, "combo_chest": { "name": "Highlight Combination Chests", "def": "yes", "color": "#e4e461" }, "chest_keys": { "name": "Highlight Keys", "def": "yes", "color": "#e4e461" }, "highlight_santa": { "name": "Highlight Santa", "def": "yes", "color": "#ff6200" }, "highlight_npc": { "name": "Highlight Other NPCs", "def": "yes", "color": "#ff6200" }, "wreath": { "name": "Christmas Wreath Helper", "def": "yes" }, "snowball_shooter": { "name": "Snowball Shooter Helper", "def": "yes" }, "santa_clawz": { "name": "Santa Clawz Helper", "def": "yes" }, "word_fixer": { "name": "Word Fixer Helper", "def": "yes" }, "hangman": { "name": "Hangman Helper", "def": "yes" }, "typoGame": { "name": "Typocalypse Helper", "def": "yes" }, "garland": { "name": "Garland Assemble Helper", "def": "yes" }, "chirp_alert_ct": { "name": "Chirp Alert", "def": "no" } }, "api_ct": "" };
+    const options = { checkbox: {
+        items: { name: "Highlight Items", def: "yes", color: "#e4e461" },
+        gold_chest: { name: "Highlight Golden Chests", def: "yes", color: "#e4e461" },
+        silver_chest: { name: "Highlight Silver Chests", def: "yes", color: "#e4e461" },
+        bronze_chest: { name: "Highlight Bronze Chests", def: "yes", color: "#e4e461" },
+        combo_chest: { name: "Highlight Combination Chests", def: "yes", color: "#e4e461" },
+        chest_keys: { name: "Highlight Keys", def: "yes", color: "#e4e461" },
+        highlight_santa: { name: "Highlight Santa", def: "yes", color: "#ff6200" },
+        highlight_npc: { name: "Highlight Other NPCs", def: "yes", color: "#ff6200" },
+        wreath: { name: "Christmas Wreath Helper", def: "yes" },
+        snowball_shooter: { name: "Snowball Shooter Helper", def: "yes" },
+        santa_clawz: { name: "Santa Clawz Helper", def: "yes" },
+        word_fixer: { name: "Word Fixer Helper", def: "yes" },
+        hangman: { name: "Hangman Helper", def: "yes" },
+        typoGame: { name: "Typocalypse Helper", def: "yes" },
+        garland: { name: "Garland Assemble Helper", def: "yes" },
+        combination_helper: { name: "Combination Chest Helper", def: "yes" },
+        chirp_alert_ct: { name: "Chirp Alert", def: "no" }
+    } };
 
     const wordList = ["holly and ivy", "elf", "eve", "fir", "ham", "icy", "ivy", "joy", "pie", "toy", "gift", "gold", "list", "love", "nice", "sled", "star", "wish", "wrap", "xmas", "yule", "angel", "bells", "cider", "elves", "goose", "holly", "jesus", "merry", "myrrh", "party", "skate", "visit", "candle", "creche", "cookie", "eggnog", "family", "frosty", "icicle", "joyful", "manger", "season", "spirit", "tinsel", "turkey", "unwrap", "wonder", "winter", "wreath", "charity", "chimney", "festive", "holiday", "krampus", "mittens", "naughty", "package", "pageant", "rejoice", "rudolph", "scrooge", "snowman", "sweater", "tidings", "firewood", "nativity", "reindeer", "shopping", "snowball", "stocking", "toboggan", "trimming", "vacation", "wise men", "workshop", "yuletide", "chestnuts", "christmas", "fruitcake", "greetings", "mince pie", "mistletoe", "ornaments", "snowflake", "tradition", "candy cane", "decoration", "ice skates", "jack frost", "north pole", "nutcracker", "saint nick", "yule log", "card", "jolly", "hope", "scarf", "candy", "sleigh", "parade", "snowy", "wassail", "blizzard", "noel", "partridge", "give", "carols", "tree", "fireplace", "socks", "lights", "kings", "goodwill", "sugarplum", "bonus", "coal", "snow", "happy", "presents", "pinecone"];
+
+    // Three slots, each 1–9. The same digit can occur in more than one slot.
+    const chestCodes = Array.from({ length: 729 }, (_, index) =>
+        [81, 9, 1].map(place => 1 + Math.floor(index / place) % 9).join(""));
+
+    function chestFeedback(code, guess) {
+        // Encode the three colors in base 3: absent = 0, misplaced = 1, exact = 2.
+        let result = 0;
+        for (let i = 0; i < 3; i++) {
+            result = result * 3 + (code[i] === guess[i] ? 2 : code.includes(guess[i]) ? 1 : 0);
+        }
+        return result;
+    }
+
+    function filterChestCodes(candidates, guess, check) {
+        const result = check[0] * 9 + check[1] * 3 + check[2];
+        // If a repeated guess has both a hit and a red for the same digit,
+        // the red accounts for an extra copy, not the absence of that digit.
+        const extra = [...guess].some((digit, i) => !check[i] &&
+            check.some((color, j) => color && guess[j] === digit));
+        if (!extra) return candidates.filter(code => chestFeedback(code, guess) === result);
+        return candidates.filter(code => {
+            const remaining = [...code];
+            for (let i = 0; i < 3; i++) {
+                if ((guess[i] === code[i]) !== (check[i] === 2)) return false;
+                if (check[i] === 2) remaining[i] = null;
+            }
+            for (let i = 0; i < 3; i++) {
+                if (check[i] !== 1) continue;
+                const index = remaining.indexOf(guess[i]);
+                if (index < 0) return false;
+                remaining[index] = null;
+            }
+            return check.every((color, i) => color !== 0 || !remaining.includes(guess[i]));
+        });
+    }
+
+    function suggestChestCode(candidates, left, history) {
+        if (left <= 0 || !candidates.length) return null;
+        if (left === 1 || candidates.length <= 2) return candidates[0];
+        // Test fresh digits early, even when we know one position. This leaves
+        // the third attempt to distinguish the remaining arrangements.
+        if (left >= 3) {
+            const used = history.map(row => row.guess).join("");
+            return [..."123456789"].filter(digit => !used.includes(digit)).slice(0, 3).join("");
+        }
+        const possible = new Set(candidates);
+        const buckets = new Uint16Array(27);
+        let best = null, mostGroups = 0, bestSpread = Infinity;
+        for (const guess of chestCodes) {
+            // A test with three distinct digits avoids ambiguity about duplicate colors.
+            if (!possible.has(guess) && new Set(guess).size < 3) continue;
+            buckets.fill(0);
+            let groups = 0, squares = 0;
+            for (const code of candidates) {
+                const size = buckets[chestFeedback(code, guess)]++;
+                if (!size) groups++;
+                squares += 2 * size + 1;
+            }
+            // With two attempts, each distinct feedback group lets us solve
+            // one code on the last try. Prefer an even split on ties.
+            if (groups > mostGroups || (groups === mostGroups && (squares < bestSpread ||
+                (squares === bestSpread && possible.has(guess) && !possible.has(best))))) {
+                best = guess;
+                mostGroups = groups;
+                bestSpread = squares;
+            }
+        }
+        return best;
+    }
+
+    let chest;
+    const chestColors = ["Absent", "Wrong position", "Correct position"];
+    function handleChest(body, data) {
+        if (saved.checkbox.combination_helper !== "yes") return;
+        const starting = body.action === "start";
+        const raw = body.result?.combination;
+        if (!starting && raw == null) {
+            if (chest && (body.action === "leave" || data.finished)) gameHelper.stop();
+            return;
+        }
+        const attempt = Number.isInteger(data.attempt) && data.attempt >= 0 && data.attempt <= 4
+            ? data.attempt : null;
+        if (starting && chest && !chest.done && attempt === chest.used && attempt > 0) {
+            renderChest();
+            return;
+        }
+        if (starting || !chest) {
+            gameHelper.stop();
+            mapGuide?.remove();
+            guideTarget = null;
+            gameHelper.state = "Combination Chest";
+            const used = starting ? attempt ?? 0 : 0;
+            chest = { used, history: [], candidates: chestCodes, done: used === 4 };
+        }
+        // Opening the chest also returns check: []; it isn't an attempt.
+        if (!starting && !chest.done) {
+            const guess = Array.isArray(raw) ? raw.join("") : String(raw);
+            const check = data.success === true ? [2, 2, 2] : data.check;
+            const valid = /^[1-9]{3}$/.test(guess) && Array.isArray(check) && check.length === 3 &&
+                check.every(value => /^[012]$/.test(String(value)));
+            if (attempt !== null && attempt <= chest.used && !data.success) return;
+            if (valid) {
+                chest.used = attempt > chest.used ? attempt : chest.used + 1;
+                const row = { guess, check: check.map(Number), attempt: chest.used };
+                chest.history.push(row);
+                chest.candidates = filterChestCodes(chest.candidates, guess, row.check);
+                chest.opened = row.check.every(color => color === 2);
+            } else if (attempt !== null) {
+                chest.used = attempt;
+            }
+            chest.done = chest.opened || chest.used >= 4 || data.finished === true;
+        }
+        renderChest();
+    }
+
+    function restoreChestAttempt() {
+        const number = [1, 2, 3, 4].find(n => !chest.history.some(row => row.attempt === n));
+        const controls = createElement("div", { class: "ctChestRestore" });
+        const input = createElement("input", {
+            "aria-label": `Guess ${number}`, placeholder: `#${number}`, maxlength: "3", inputmode: "numeric"
+        });
+        controls.append(input);
+        const colors = [1, 2, 3].map(position => {
+            const select = createElement("select", { "aria-label": `Color of digit ${position}` });
+            for (const label of ["Red", "Yellow", "Green"]) {
+                const option = document.createElement("option");
+                option.textContent = label;
+                select.append(option);
+            }
+            controls.append(select);
+            return select;
+        });
+        const add = createElement("button", { type: "button" });
+        add.textContent = `Restore #${number}`;
+        const error = createElement("span", { class: "ctHelperError" });
+        controls.append(add, error);
+        controls.addEventListener("keydown", event => event.stopPropagation());
+        add.addEventListener("click", () => {
+            const guess = input.value.trim();
+            if (!/^[1-9]{3}$/.test(guess)) {
+                error.textContent = "Enter three digits from 1 to 9.";
+                return;
+            }
+            const check = colors.map(select => select.selectedIndex);
+            const matches = filterChestCodes(chest.candidates, guess, check);
+            if (!matches.length || check.every(color => color === 2)) {
+                error.textContent = "Check the digits and colors.";
+                return;
+            }
+            chest.history.push({ guess, check, attempt: number });
+            chest.history.sort((a, b) => a.attempt - b.attempt);
+            chest.candidates = matches;
+            renderChest();
+        });
+        return controls;
+    }
+
+    function renderChest() {
+        if (!chest || !document.querySelector(".ct-wrap")) return;
+        if (!document.querySelector(".ctHelperGameBox")) gameHelper.start();
+        const container = document.querySelector(".ctHelperGameBox .hardyGameBoxContent");
+        const { candidates, history, used, opened, done } = chest;
+        const left = 4 - used;
+        const missing = used > history.length;
+        const suggestion = done || missing ? null : suggestChestCode(candidates, left, history);
+        const panel = createElement("div", { class: "ctChest", role: "status" });
+        const summary = createElement("div", { class: "ctChestSummary" });
+        const title = document.createElement("strong");
+        const note = document.createElement("span");
+        if (opened) {
+            title.textContent = "Chest opened!";
+        } else if (done || !left) {
+            title.textContent = "No attempts left";
+        } else if (missing) {
+            title.textContent = "Missing feedback";
+            note.textContent = "Enter the earlier guess and colors here. This won't use an attempt.";
+        } else if (!suggestion) {
+            title.textContent = "No matching codes";
+            note.textContent = "The feedback conflicts with an earlier attempt.";
+        } else {
+            const probe = !candidates.includes(suggestion);
+            title.textContent = candidates.length === 1 ? "Only match" : left === 1 ? "Last guess" : probe ? "Test digits" : "Try";
+            const digits = createElement("b", { class: "ctChestCode" });
+            digits.textContent = suggestion;
+            title.append(digits);
+            if (probe) note.textContent = "Tests new positions or digits to narrow the next guess.";
+            else if (candidates.length > 1 && candidates.length <= 8) note.textContent = `Possible: ${candidates.join(", ")}`;
+        }
+        const stats = document.createElement("span");
+        stats.textContent = opened ? `Opened on attempt ${used} of 4` : `${left} ${left === 1 ? "attempt" : "attempts"} left`;
+        if (!done && !missing) stats.textContent += ` · ${candidates.length} possible`;
+        summary.append(title, stats, note);
+        panel.append(summary);
+        const rows = createElement("div", { class: "ctChestHistory" });
+        for (const { guess, check, attempt } of history) {
+            const row = document.createElement("span");
+            row.append(`#${attempt}`);
+            check.forEach((color, index) => {
+                const label = `${guess[index]}: ${chestColors[color]}`;
+                const chip = createElement("span", { "data-check": color, title: label, "aria-label": label });
+                chip.textContent = guess[index];
+                row.append(chip);
+            });
+            rows.append(row);
+        }
+        panel.append(rows);
+        if (missing && !done && left > 0) panel.append(restoreChestAttempt());
+        container.replaceChildren(panel);
+    }
+
     const gameHelper = {
         "state": "Inactive",
         "html": "",
@@ -77,6 +306,7 @@
             }
         },
         "stop": function () {
+            chest = null;
             const node = document.querySelector(".ctHelperGameBox");
             if (node) {
                 node.remove();
@@ -262,7 +492,8 @@
                 if (!data || typeof data !== "object") return;
                 if (action === "miniGameAction") {
                     recordPrizes(data.prizes);
-                    handleMinigame(await body, data);
+                    const request = await body;
+                    if (id > latestMap) handleMinigame(request, data);
                 } else if (action === "openChest") {
                     if (data.status === "success") recordPrizes(data.prizes);
                 } else if (data.mapData) {
@@ -327,6 +558,10 @@
     }
 
     function handleMinigame(body, data) {
+        if (body?.gameType === "gameCombinationChest") {
+            handleChest(body, data);
+            return;
+        }
         if (data.finished) {
             gameHelper.stop();
             return;
@@ -556,6 +791,7 @@
             highlightItems(root);
             highlightNPC(root);
             placeMapGuide(root);
+            if (chest && !document.querySelector(".ctHelperGameBox")) renderChest();
         }
         // Torn can replace map nodes after its fetch handler has already run.
         const observer = new MutationObserver(changes => {
@@ -1160,6 +1396,20 @@ body.dark-mode .ctRecordLink { color: #4ba3ff; }
 .hardyCTtextBox:empty { display:none; }
 .hardy_modal { max-height: 90vh; overflow-y: auto; }
 .hardyGameBoxContent { overflow-y: auto; }
+.ctChest { display:flex; flex-wrap:wrap; gap:8px 16px; align-items:center; justify-content:space-between; color:#172431; }
+body.dark-mode .ctChest { color:#f4f6fa; }
+.ctChestSummary { display:grid; gap:3px; line-height:1.35; font-size:13px; }
+.ctChestSummary strong { font-size:15px; }
+.ctChestCode { display:inline-block; background:#153451; color:white; margin-left:8px; border-radius:5px; padding:3px 6px 3px 10px; font:bold 21px monospace; letter-spacing:4px; }
+.ctChestHistory { display:grid; grid-template-columns:repeat(2,auto); gap:6px 12px; }
+.ctChestHistory > span { display:flex; align-items:center; gap:4px; font-size:12px; }
+.ctChestHistory [data-check] { width:24px; height:24px; text-align:center; font:bold 15px/24px monospace; background:#a62839; color:white; border-radius:5px; }
+.ctChestHistory [data-check="1"] { color:#362800; background:#ffcf47; border-radius:50%; }
+.ctChestHistory [data-check="2"] { background:#08794d; }
+.ctChestRestore { display:flex; flex-wrap:wrap; gap:4px; }
+.ctChestRestore input { width:44px; }
+.ctChestRestore :is(input,select,button) { padding:4px; color:#172431; background:white; border:1px solid #8295a6; border-radius:4px; }
+.ctChestRestore button { cursor:pointer; }
 @media (prefers-reduced-motion: reduce) {
     .items-layer .ct-item[data-ct-highlight], .ct-user[npctype]::before { animation: none !important; }
 }`);

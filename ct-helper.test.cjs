@@ -291,3 +291,128 @@ test('optional diagnostics expose only expected field types and selectors, along
     await page.click('dialog button');
     await page.waitForSelector('dialog', { state: 'detached' });
 });
+
+async function chestPage(t, options = {}) {
+    const page = await setup(t, { diagnose: true, ...options });
+    await page.evaluate(() => {
+        document.querySelector('#christmastownroot').innerHTML =
+            '<div class="appCTContainer"><div class="ct-wrap"><div class="status-area-container"></div></div></div>';
+        window.chestAction = (action, data, combination) => send('miniGameAction', data, {
+            method: 'POST', body: JSON.stringify({
+                gameType: 'gameCombinationChest', action,
+                ...(combination ? { result: { combination } } : {})
+            })
+        });
+        window.startChest = (attempt = 0) => chestAction('start', { attempt, check: [] });
+        window.guess = (combination, check, attempt) => chestAction('complete', { check, attempt }, combination);
+        window.report = () => {
+            showReport();
+            const dialog = document.querySelector('dialog');
+            const body = JSON.parse(dialog.querySelector('textarea').value);
+            dialog.close();
+            dialog.remove();
+            return body.observed.miniGameAction;
+        };
+    });
+    return page;
+}
+
+test('chest start consumes no attempt; yellow and green isolate one code and success records prizes', async t => {
+    const page = await chestPage(t);
+    await page.evaluate(() => startChest());
+    assert.equal(await page.innerText('.ctChestCode'), '123');
+    assert.match(await page.innerText('.ctChestSummary'), /4 attempts left · 729 possible/);
+    assert.deepEqual(await page.evaluate(() => report().chest), { submissions: 0, validChecks: 0, finished: false });
+    await page.evaluate(() => guess([1, 2, 3], [1, 1, 2], 1));
+    await page.waitForSelector('.ctChestHistory [data-check="1"]');
+    assert.equal(await page.innerText('.ctChestCode'), '213');
+    assert.match(await page.innerText('.ctChestSummary'), /Only match/);
+    assert.equal(await page.evaluate(() => report().chest.finished), false);
+    await page.evaluate(() => chestAction('complete', {
+        success: true, finished: true, attempt: 2, prizes: [{ category: 'tornItems', type: 56 }]
+    }, [2, 1, 3]));
+    await page.waitForFunction(() => document.querySelector('.ctChest')?.textContent.includes('Chest opened!'));
+    assert.equal(await page.locator('.ctChestCode').count(), 0);
+    assert.equal(await page.locator('.ctChestHistory [data-check="2"]').count(), 4);
+    assert.deepEqual(await page.evaluate(() => JSON.parse(localStorage.ctHelperFound)), { items: { 56: 1 } });
+    const report = await page.evaluate(() => window.report());
+    assert.deepEqual(report.chest, { submissions: 2, validChecks: 1, finished: true });
+    assert.doesNotMatch(JSON.stringify(report), /213|123|\[1,1,2\]/);
+    assert.equal(await page.evaluate(() => report().calls), 3);
+    await page.evaluate(() => send('move', { mapData: { items: [] } }));
+    await page.waitForSelector('.ctChest', { state: 'detached' });
+});
+
+test('the fourth chest guess is a remaining candidate, terminal feedback stops suggestions', async t => {
+    const page = await chestPage(t);
+    await page.evaluate(() => startChest());
+    await page.waitForSelector('.ctChest');
+    await page.evaluate(() => guess('123', [0, 0, 0], 1));
+    await page.waitForFunction(() => document.querySelector('.ctChestCode')?.textContent === '456');
+    assert.match(await page.innerText('.ctChestSummary'), /216 possible/);
+    await page.evaluate(() => guess([4, 5, 6], [0, 0, 0], 2));
+    await page.waitForFunction(() => document.querySelector('.ctChestCode')?.textContent === '789');
+    assert.match(await page.innerText('.ctChestSummary'), /27 possible/);
+    await page.evaluate(() => guess([7, 8, 9], [1, 1, 1], 3));
+    await page.waitForFunction(() => document.querySelector('.ctChestSummary').textContent.includes('Last guess'));
+    assert.equal(await page.innerText('.ctChestCode'), '897');
+    assert.equal(await page.evaluate(() => report().chest.finished), false);
+    await page.evaluate(() => guess([8, 9, 7], [1, 1, 1], 4));
+    await page.waitForSelector('.ctChestCode', { state: 'detached' });
+    assert.match(await page.innerText('.ctChestSummary'), /No attempts left/);
+    assert.deepEqual(await page.evaluate(() => report().chest), { submissions: 4, validChecks: 4, finished: true });
+    await page.evaluate(() => startChest());
+    assert.equal(await page.innerText('.ctChestCode'), '123');
+    assert.equal(await page.locator('.ctChestHistory [data-check]').count(), 0);
+});
+
+test('combination helper accepts off-plan guesses, keeps repeated solutions and ignores duplicate replies', async t => {
+    const page = await chestPage(t);
+    await page.evaluate(() => startChest());
+    await page.waitForSelector('.ctChest');
+    await page.evaluate(() => guess([9, 5, 1], [2, 0, 0], 1));
+    await page.waitForFunction(() => document.querySelector('.ctChestCode')?.textContent === '234');
+    await page.evaluate(() => guess([9, 5, 1], [2, 0, 0], 1));
+    await page.evaluate(() => guess([4, 9, 6], [0, 2, 0], 2));
+    await page.waitForFunction(() => document.querySelectorAll('.ctChestHistory > span').length === 2);
+    await page.evaluate(() => guess([2, 3, 9], [0, 0, 2], 3));
+    await page.waitForFunction(() => document.querySelector('.ctChestCode')?.textContent === '999');
+    assert.match(await page.innerText('.ctChestSummary'), /1 attempt left · 1 possible/);
+});
+
+test('recover a missed chest attempt locally without sending an extra request', async t => {
+    const page = await chestPage(t);
+    await page.evaluate(() => startChest(1));
+    await page.fill('.ctChestRestore input', '123');
+    const selects = page.locator('.ctChestRestore select');
+    await selects.nth(0).selectOption({ label: 'Yellow' });
+    await selects.nth(1).selectOption({ label: 'Green' });
+    await selects.nth(2).selectOption({ label: 'Yellow' });
+    await page.click('.ctChestRestore button');
+    assert.equal(await page.innerText('.ctChestCode'), '321');
+    assert.equal(await page.evaluate(() => report().calls), 1);
+    assert.match(await page.innerText('.ctChestSummary'), /3 attempts left/);
+});
+
+test('a red extra copy does not remove a green digit or consume a second attempt', async t => {
+    const page = await chestPage(t);
+    await page.evaluate(() => startChest());
+    await page.waitForSelector('.ctChest');
+    await page.evaluate(() => guess([1, 1, 2], [2, 0, 0], 1));
+    await page.waitForSelector('.ctChestHistory [data-check="2"]');
+    assert.match(await page.innerText('.ctChestSummary'), /3 attempts left · 49 possible/);
+    await page.evaluate(() => startChest(1));
+    assert.equal(await page.locator('.ctChestHistory > span').count(), 1);
+    assert.equal(await page.locator('.ctChestRestore').count(), 0);
+});
+
+test('disabling the chest helper leaves other minigames usable', async t => {
+    const page = await chestPage(t, { prefs: JSON.stringify({ checkbox: { combination_helper: 'no' } }) });
+    await page.evaluate(() => startChest());
+    await page.evaluate(() => guess([1, 2, 3], [2, 1, 1], 1));
+    assert.equal(await page.locator('.ctChest').count(), 0);
+    await page.evaluate(() => send('miniGameAction', { progress: { word: 'FLE' } }, {
+        body: JSON.stringify({ action: 'start', gameType: 'gameWordFixer' })
+    }));
+    assert.equal(await page.innerText('.hardyGameBoxContent'), 'ELF');
+});
