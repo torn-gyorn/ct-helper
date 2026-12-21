@@ -1,35 +1,41 @@
 // ==UserScript==
 // @name         Christmas Town Helper
 // @namespace    hardy.ct.helper
-// @version      3.0.7
-// @description  Christmas Town Helper. Highlights Items, Chests, NPCs. And Games Cheat
-// @author       Hardy [2131687]
+// @version      3.1.1
+// @description  Live directions to Christmas Town finds, map highlights, prize tracking and minigame helpers.
+// @author       Hardy [2131687] — Changes made by Gyorn
 // @match        https://www.torn.com/christmas_town.php*
+// @noframes
+// @run-at       document-start
 // @grant        GM_addStyle
 // @grant        unsafeWindow
 // @grant        GM_getValue
 // @grant        GM_setValue
 // @grant        GM_xmlhttpRequest
-// @grant        GM_setClipboard
-// @updateURL    https://github.com/sid-the-sloth1/torn-qol-scripts/raw/refs/heads/main/Christmas%20Town.user.js
-// @downloadURL  https://github.com/sid-the-sloth1/torn-qol-scripts/raw/refs/heads/main/Christmas%20Town.user.js
+// @updateURL    https://raw.githubusercontent.com/torn-gyorn/ct-helper/main/ct-helper.user.js
+// @downloadURL  https://raw.githubusercontent.com/torn-gyorn/ct-helper/main/ct-helper.user.js
 // @connect      script.google.com
 // @connect      script.googleusercontent.com
 // ==/UserScript==
 (function () {
     'use strict';
 
-    const version = "3.0.7";
-    const waitObj = {};
     const metadata = { "cache": { "spawn_rate": 0, "speed_rate": 0, "hangman": { "list": [], "chars": [], "len": false } }, "settings": { "games": { "wordFix": false } } };
+    let nearby = [];
+    let playerPosition;
+    let pinnedTarget;
+    let guideTarget;
+    let mapGuide;
+    let latestMap = 0;
+    let latestInventory = 0;
     let saved;
     let cdForTypingGame;
-    let cdForGarland;
-    const chirp = new Audio("https://www.torn.com/js/chat/sounds/Chirp_1.mp3");
+    let garlandStart;
+    let garlandEvents;
+    let chirp;
     const options = { "checkbox": { "items": { "name": "Highlight Items", "def": "yes", "color": "#e4e461" }, "gold_chest": { "name": "Highlight Golden Chests", "def": "yes", "color": "#e4e461" }, "silver_chest": { "name": "Highlight Silver Chests", "def": "yes", "color": "#e4e461" }, "bronze_chest": { "name": "Highlight Bronze Chests", "def": "yes", "color": "#e4e461" }, "combo_chest": { "name": "Highlight Combination Chests", "def": "yes", "color": "#e4e461" }, "chest_keys": { "name": "Highlight Keys", "def": "yes", "color": "#e4e461" }, "highlight_santa": { "name": "Highlight Santa", "def": "yes", "color": "#ff6200" }, "highlight_npc": { "name": "Highlight Other NPCs", "def": "yes", "color": "#ff6200" }, "wreath": { "name": "Christmas Wreath Helper", "def": "yes" }, "snowball_shooter": { "name": "Snowball Shooter Helper", "def": "yes" }, "santa_clawz": { "name": "Santa Clawz Helper", "def": "yes" }, "word_fixer": { "name": "Word Fixer Helper", "def": "yes" }, "hangman": { "name": "Hangman Helper", "def": "yes" }, "typoGame": { "name": "Typocalypse Helper", "def": "yes" }, "garland": { "name": "Garland Assemble Helper", "def": "yes" }, "chirp_alert_ct": { "name": "Chirp Alert", "def": "no" } }, "api_ct": "" };
 
     const wordList = ["holly and ivy", "elf", "eve", "fir", "ham", "icy", "ivy", "joy", "pie", "toy", "gift", "gold", "list", "love", "nice", "sled", "star", "wish", "wrap", "xmas", "yule", "angel", "bells", "cider", "elves", "goose", "holly", "jesus", "merry", "myrrh", "party", "skate", "visit", "candle", "creche", "cookie", "eggnog", "family", "frosty", "icicle", "joyful", "manger", "season", "spirit", "tinsel", "turkey", "unwrap", "wonder", "winter", "wreath", "charity", "chimney", "festive", "holiday", "krampus", "mittens", "naughty", "package", "pageant", "rejoice", "rudolph", "scrooge", "snowman", "sweater", "tidings", "firewood", "nativity", "reindeer", "shopping", "snowball", "stocking", "toboggan", "trimming", "vacation", "wise men", "workshop", "yuletide", "chestnuts", "christmas", "fruitcake", "greetings", "mince pie", "mistletoe", "ornaments", "snowflake", "tradition", "candy cane", "decoration", "ice skates", "jack frost", "north pole", "nutcracker", "saint nick", "yule log", "card", "jolly", "hope", "scarf", "candy", "sleigh", "parade", "snowy", "wassail", "blizzard", "noel", "partridge", "give", "carols", "tree", "fireplace", "socks", "lights", "kings", "goodwill", "sugarplum", "bonus", "coal", "snow", "happy", "presents", "pinecone"];
-    const original_fetch = unsafeWindow.fetch;
     const gameHelper = {
         "state": "Inactive",
         "html": "",
@@ -54,8 +60,7 @@
                     }
                 }
                 if (!wordSolution) {
-                    GM_setClipboard(`CT Helper Normal Version: ${version}\nFailed to find a solution for WordFixer game for the word: ${jumbled}`);
-                    wordSolution = `No solution found. The word has been copied to your clipboard. Kindly <a href="https://www.torn.com/messages.php#/p=compose&XID=2131687">mail</a> it to me(<a href="https://www.torn.com/profiles.php?XID=2131687">Father[2131687]</a>), so that I can look further into this issue.`;
+                    wordSolution = "No match in the helper's word list.";
                     this.html = `<label class="ctHelperError">${wordSolution}</label>`;
                     this.update();
                 } else {
@@ -82,17 +87,13 @@
                 metadata.cache.hangman.len = false;
                 metadata.cache.hangman.list = [];
                 metadata.cache.hangman.chars = [];
-            } else if (this.state === "Typocalypse") {
-                try {
-                    clearInterval(cdForTypingGame);
-                } catch (error) {
-                    console.log(`CT Helper: ${error}`);
-                }
             }
+            clearInterval(cdForTypingGame);
+            clearTimeout(garlandStart);
+            garlandEvents?.abort();
+            for (const tile of document.querySelectorAll("[ct_garland_clicks]")) tile.removeAttribute("ct_garland_clicks");
             this.state = "Inactive";
             this.html = "";
-            this.garlandAssembleGrid = {};
-            this.garlandAssembleGrid_solved = {};
         },
         "hangman_charLength": function () {
             const lengthList = metadata.cache.hangman.len;
@@ -170,7 +171,7 @@
                 if (target.className === "hardyCTTypoAnswer") {
                     const input = document.querySelector("div[class^='game'] div[class^='board'] input");
                     if (input) {
-                        input.value = target.getAttribute("hardy").replace("-", " ");//the answer that has to be typed
+                        input.value = target.dataset.answer;
                         const event = new Event('input', { bubbles: true });
                         const tracker = input._valueTracker;
                         if (tracker) {
@@ -182,41 +183,30 @@
             });
             cdForTypingGame = setInterval(() => {
                 const boxes = document.querySelectorAll("div[class^='game'] div[class^='board'] div[class^='gift']");
-                const length = boxes.length;
-                const array = [];
-                if (length > 0) {
-                    for (const gift of boxes) {
-                        let phrase = gift.innerText;
-                        phrase = phrase.replace(" ", "-")
-                        array.push(`<button class="hardyCTTypoAnswer" hardy="${phrase}">${phrase}</button>`);
-                    }
-                    array.reverse();
-                }
-                this.html = array.join("");
-                this.update();
+                const content = document.querySelector(".hardyGameBoxContent");
+                if (!content) return this.stop();
+                const answers = Array.from(boxes, gift => gift.innerText).reverse();
+                if (answers.length === content.childElementCount &&
+                    answers.every((answer, i) => content.children[i].dataset.answer === answer)) return;
+                content.replaceChildren(...answers.map(answer => {
+                    const button = createElement("button", { type: "button", class: "hardyCTTypoAnswer" });
+                    button.dataset.answer = answer;
+                    button.textContent = answer;
+                    return button;
+                }));
             }, 500);
         },
-        "garlandAssembleSolve": function (gridData) {
-            const instance = new GarlandSolver(gridData);
-            gameHelper.html = `Solving...`
-            gameHelper.update();
-            instance.solve()
-                .then(solution => {
-                    const clicks = calculateClicks(gridData, solution);
-                    garlandColor(clicks);
-                    gameHelper.html = `<label class="ctHelperSuccess">Solve the puzzle by continuously clicking on yellow tiles until they no longer appear yellow.</label> However, click slowly to avoid unnecessary clicks. Do not interact with any other tiles.`;
-                    gameHelper.update();
-                }).catch(error => {
-                    const message = error.message;
-                    if (error ===  "No solution found.") {
-                        GM_setClipboard(`CT Helper Normal Version: ${version}\nFailed to find a solution for Garland Assemble game: ${JSON.stringify(gridData)}`);
-                        gameHelper.html = `<label class="ctHelperError">No solution found. The puzzle grid information has been copied to your clipboard. Paste it in a <a href="https://pastebin.com/" target="_blank">Pastebin</a> or any other text pasting site you like and send it to me(<a href="https://www.torn.com/profiles.php?XID=2131687">Father[2131687]</a>) so that I can look further into this issue.</label>`;
-                    } else {
-                        gameHelper.html = `<label class="ctHelperError">Failed to solve the puzzle. The error message is: ${message}  </label>`;
-                    }
-                    gameHelper.update();
-                });
-
+        "garlandAssembleSolve": async function (gridData) {
+            this.html = "Solving...";
+            this.update();
+            try {
+                const solution = await new GarlandSolver(gridData).solve();
+                garlandColor(calculateClicks(gridData, solution));
+                this.html = `<label class="ctHelperSuccess">Click each yellow tile slowly until it is no longer yellow.</label>`;
+            } catch {
+                this.html = `<label class="ctHelperError">Could not solve this Garland board.</label>`;
+            }
+            this.update();
         }
 
 
@@ -236,208 +226,153 @@
                 const now = Math.round(Date.now() / 1000);
                 const diff = now - last_chirp;
                 if (diff >= 60) {
-                    chirp.play();
-                    chirp_sound.setLast();
+                    chirp ??= new Audio("https://www.torn.com/js/chat/sounds/Chirp_1.mp3");
+                    chirp.play().then(() => chirp_sound.setLast()).catch(() => {
+                        // The browser can block audio until the first user interaction.
+                    });
                 }
             }
         }
     }
-    /////
-    initiate();
-
-    unsafeWindow.fetch = async (url, init) => {
-        const response_ = await original_fetch(url, init)
-        const response = response_.clone();
-        response.json().then((data) => {
-            if (url.includes("christmas_town.php?q=move") || url.includes("christmas_town.php?q=initMap")) {
-                if (gameHelper.state !== "Inactive") {
-                    gameHelper.stop();
-                }
-                if (data.mapData) {
-                    if (data.mapData.items) {
-                        let items = data.mapData.items;
-                        if (items.length > 0) {
-                            metadata.settings.count = 1;
-                            const itemArray = [];
-                            const chestArray = [];
-                            for (const item of items) {
-                                const { image, position } = item;
-                                const info = ctHelperGetInfo(image.url);
-                                if (["chests", "combo_chest"].includes(info.type)) {
-                                    chestArray.push([info.name, position.x, position.y, info.index]);
-                                } else {
-                                    itemArray.push([info.name, position.x, position.y]);
-                                }
-                            }
-                            chestArray.sort((a, b) => a[3] - b[3]);
-                            ctHelperChangeHTML(itemArray, "hardyNearbyItems", "Nearby Items");
-                            ctHelperChangeHTML(chestArray, "hardyNearbyChests", "Nearby Chests");
-                            highlightItems();
-                            chirp_sound.play();
-                        } else {
-                            if (metadata.settings.count == 1) {
-                                document.querySelector(".hardyNearbyChests").innerHTML = '<label>Nearby Chests(0)</label><div class="content"></div>';
-                                document.querySelector(".hardyNearbyItems").innerHTML = '<label>Nearby Items(0)</label><div class="content"></div>';
-                                metadata.settings.count = 0;
-                            }
-                        }
-                    }
-                    if (data.mapData.inventory && data.mapData.inventory.length > 0) {
-                        metadata.cache.spawn_rate = 0;
-                        metadata.cache.speed_rate = 0;
-                        for (const item of data.mapData.inventory) {
-                            if (item.category === "ornaments") {
-                                if (item.modifierType === "itemSpawn") {
-                                    metadata.cache.spawn_rate += item.modifier;
-                                } else if (item.modifierType === "speed") {
-                                    metadata.cache.speed_rate += item.modifier;
-                                }
-                            }
-                        }
-                        updateModifierText();
-                    }
-                    if (data.mapData.trigger && data.mapData.trigger.item) {
-                        const trigger = data.mapData.trigger;
-                        if (trigger.message.includes("You find")) {
-                            const itemUrl = trigger.item.image.url;
-                            const regx = /\/images\/items\/([0-9]+)\/large\.png/g;
-                            if (regx.test(itemUrl)) {
-                                const itemId = itemUrl.split("/")[3];
-                                const savedData = getRecordedPrizes();
-                                if (savedData.items[itemId]) {
-                                    savedData.items[itemId] += 1;
-                                } else {
-                                    savedData.items[itemId] = 1;
-                                }
-                                setRecordPrizes(savedData);
-                            }
-                        }
-                    }
-                    if (data.mapData.cellEvent && data.mapData.cellEvent.prizes && data.mapData.cellEvent.prizes.length > 0) {
-                        const savedData = getRecordedPrizes();
-                        for (const prize of data.mapData.cellEvent.prizes) {
-                            if (prize.category === "tornItems") {
-                                const itemId = prize.type;
-                                if (savedData.items[itemId]) {
-                                    savedData.items[itemId] += 1;
-                                } else {
-                                    savedData.items[itemId] = 1;
-                                }
-                            }
-                        }
-                        setRecordPrizes(savedData);
-                    }
-                    highlightNPC();
-                }
-            } else if (url.includes("christmas_town.php?q=miniGameAction")) {
-                let body = false;
-                if (init.body) {
-                    body = JSON.parse(init.body);
-                }
-                if (data.prizes && data.prizes.length > 0) {
-                    const savedData = getRecordedPrizes();
-                    for (const prize of data.prizes) {
-                        if (prize.category === "tornItems") {
-                            const itemId = prize.type;
-                            if (savedData.items[itemId]) {
-                                savedData.items[itemId] += 1;
-                            } else {
-                                savedData.items[itemId] = 1;
-                            }
-                        }
-                    }
-                    setRecordPrizes(savedData);
-                }
-                if (body && body.action && body.action === "start") {
-                    if (body.gameType) {
-                        const gameType = body.gameType;
-                        if (gameType === "gameWordFixer" && saved.checkbox.word_fixer === "yes") {
-                            gameHelper.state = "Word Fixer";
-                            gameHelper.start();
-                            metadata.settings.games.wordFix = data.progress.word;
-                            gameHelper.fixWord();
-                        } else if (gameType === "gameHangman" && saved.checkbox.hangman === "yes") {
-                            gameHelper.state = "Hangman";
-                            gameHelper.start();
-                            metadata.cache.hangman.len = data.progress.words;
-                            gameHelper.hangman_charLength();
-                        } else if (gameType === "gameTypocalypse" && saved.checkbox.typoGame === "yes") {
-                            if (gameHelper.state !== "Typocalypse") {
-                                gameHelper.state = "Typocalypse";
-                                gameHelper.start();
-                                gameHelper.gameTypocalypseStart();
-                            }
-                        } else if (gameType === "gameGarlandAssemble" && saved.checkbox.garland === "yes") {
-                            gameHelper.state = "Garland Assemble";
-                            gameHelper.start();
-                            setTimeout(() => gameHelper.garlandAssembleSolve(data)
-                                , 500);
-                        }
-                    }
-                } else {
-                    if (gameHelper.state === "Word Fixer") {
-                        if (data.finished) {
-                            gameHelper.stop();
-                        } else {
-                            if (data.progress && data.progress.word) {
-                                metadata.settings.games.wordFix = data.progress.word;
-                                gameHelper.fixWord();
-                            }
-                        }
-                    } else if (gameHelper.state === "Hangman") {
-                        if (data.mistakes === 6 || data.message.startsWith("Congratulations")) {
-                            gameHelper.stop();
-                        } else {
-                            const letter = body.result.character.toUpperCase();
-                            metadata.cache.hangman.chars.push(letter);
-                            if (data.positions.length === 0) {
-                                const array = [];
-                                for (const word of metadata.cache.hangman.list) {
-                                    if (word.indexOf(letter) === -1) {
-                                        array.push(word);
-                                    }
-                                }
-                                metadata.cache.hangman.list = array;
-                                gameHelper.hangman_suggestion();
-                            } else {
-                                const array = [];
-                                const positions = data.positions;
-                                const length = positions.length;
-                                for (const word of metadata.cache.hangman.list) {
-                                    let index = 0;
-                                    for (const position of positions) {
-                                        if (word[position] === letter) {
-                                            index += 1;
-                                        }
-                                    }
-                                    if (index === length && countLetter(word, letter) == length) {
-                                        array.push(word);
-                                    }
-                                }
-                                metadata.cache.hangman.list = createUniqueArray(array);
-                                gameHelper.hangman_suggestion();
-                            }
-                        }
+    // Observe only requests made by the page. Never delay or consume Torn's response.
+    function observeFetch() {
+        const fetch = unsafeWindow.fetch;
+        let sequence = 0;
+        function observe(input, init) {
+            let action, body;
+            try {
+                const url = new URL(input?.url ?? input, document.baseURI);
+                if (url.origin === location.origin && url.pathname === "/christmas_town.php") {
+                    action = url.searchParams.get("q");
+                    if (action === "miniGameAction") {
+                        if (typeof init?.body === "string") body = JSON.parse(init.body);
+                        else if (init?.body == null && input.body) body = input.clone().json().catch(() => null);
                     }
                 }
-            } else if (url.includes("q=openChest")) {
-                if (data.status && data.status === "success" && data.prizes && data.prizes.length > 0) {
-                    const savedData = getRecordedPrizes();
-                    for (const prize of data.prizes) {
-                        if (prize.category === "tornItems") {
-                            const itemId = prize.type;
-                            if (savedData.items[itemId]) {
-                                savedData.items[itemId] += 1;
-                            } else {
-                                savedData.items[itemId] = 1;
-                            }
-                        }
-                    }
-                    setRecordPrizes(savedData);
-                }
+            } catch {
+                // An unreadable request body should not prevent recording prizes.
             }
-        }).catch(err => console.log(err));
-        return response_;
+            const result = fetch.apply(unsafeWindow, arguments);
+            if (!["move", "initMap", "miniGameAction", "openChest"].includes(action)) return result;
+
+            const id = ++sequence;
+            result.then(async response => {
+                if (!response.ok || !response.body) return;
+                const data = await response.clone().json().catch(() => null);
+                if (!data || typeof data !== "object") return;
+                if (action === "miniGameAction") {
+                    recordPrizes(data.prizes);
+                    handleMinigame(await body, data);
+                } else if (action === "openChest") {
+                    if (data.status === "success") recordPrizes(data.prizes);
+                } else if (data.mapData) {
+                    handleMap(data.mapData, id, action);
+                }
+            }, () => {}).catch(error => console.warn(`CT Helper: could not process ${action}`, error.name));
+            return result;
+        }
+        unsafeWindow.fetch = typeof exportFunction === "function" ? exportFunction(observe, unsafeWindow) : observe;
+    }
+
+    function recordPrizes(prizes, trigger) {
+        const ids = [];
+        if (typeof trigger?.message === "string" && trigger.message.includes("You find")) {
+            const match = /\/images\/items\/(\d+)\/large\.png/.exec(trigger.item?.image?.url);
+            if (match) ids.push(match[1]);
+        }
+        if (Array.isArray(prizes)) {
+            for (const prize of prizes) {
+                if (prize?.category === "tornItems" && /^\d+$/.test(prize.type)) ids.push(prize.type);
+            }
+        }
+        if (!ids.length) return;
+        const savedData = getRecordedPrizes();
+        if (!savedData) return;
+        for (const id of ids) {
+            savedData.items[id] = (Number(savedData.items[id]) || 0) + 1;
+        }
+        setRecordPrizes(savedData);
+    }
+
+    function handleMap(map, id, action) {
+        // Late responses can still contain finds, but must not rewind the map.
+        recordPrizes(map.cellEvent?.prizes, map.trigger);
+        // Inventory is usually sent with initMap only. A faster move can arrive first.
+        if (id > latestInventory && Array.isArray(map.inventory)) {
+            latestInventory = id;
+            metadata.cache.spawn_rate = 0;
+            metadata.cache.speed_rate = 0;
+            for (const item of map.inventory) {
+                if (item?.category !== "ornaments") continue;
+                const amount = Number(item.modifier);
+                if (!Number.isFinite(amount)) continue;
+                if (item.modifierType === "itemSpawn") metadata.cache.spawn_rate += amount;
+                if (item.modifierType === "speed") metadata.cache.speed_rate += amount;
+            }
+        }
+        if (id > latestMap) {
+            latestMap = id;
+            if (gameHelper.state !== "Inactive") gameHelper.stop();
+            if (action === "initMap") {
+                pinnedTarget = null;
+                nearby = [];
+            }
+            playerPosition = map.position;
+            if (Array.isArray(map.items)) {
+                nearby = map.items.filter(item => typeof item?.image?.url === "string" && item.position);
+                if (nearby.length) chirp_sound.play();
+            }
+        }
+        renderMap();
+    }
+
+    function handleMinigame(body, data) {
+        if (data.finished) {
+            gameHelper.stop();
+            return;
+        }
+        if (body?.action === "start") {
+            gameHelper.stop();
+            mapGuide?.remove();
+            guideTarget = null;
+            if (!document.querySelector(".ct-wrap")) return;
+            const gameType = body.gameType;
+            if (gameType === "gameWordFixer" && saved.checkbox.word_fixer === "yes" && data.progress?.word) {
+                gameHelper.state = "Word Fixer";
+                gameHelper.start();
+            } else if (gameType === "gameHangman" && saved.checkbox.hangman === "yes" && Array.isArray(data.progress?.words)) {
+                gameHelper.state = "Hangman";
+                gameHelper.start();
+                metadata.cache.hangman.len = data.progress.words;
+                gameHelper.hangman_charLength();
+            } else if (gameType === "gameTypocalypse" && saved.checkbox.typoGame === "yes") {
+                gameHelper.state = "Typocalypse";
+                gameHelper.start();
+                gameHelper.gameTypocalypseStart();
+            } else if (gameType === "gameGarlandAssemble" && saved.checkbox.garland === "yes") {
+                gameHelper.state = "Garland Assemble";
+                gameHelper.start();
+                garlandStart = setTimeout(() => gameHelper.garlandAssembleSolve(data), 500);
+            }
+        }
+        if (gameHelper.state === "Word Fixer" && typeof data.progress?.word === "string") {
+            metadata.settings.games.wordFix = data.progress.word;
+            gameHelper.fixWord();
+        } else if (gameHelper.state === "Hangman") {
+            if (data.mistakes === 6 || data.message?.startsWith("Congratulations")) {
+                gameHelper.stop();
+                return;
+            }
+            if (typeof body?.result?.character !== "string" || !Array.isArray(data.positions)) return;
+            const letter = body.result.character.toUpperCase();
+            const hangman = metadata.cache.hangman;
+            hangman.chars.push(letter);
+            hangman.list = hangman.list.filter(word =>
+                data.positions.every(position => word[position] === letter) &&
+                countLetter(word, letter) === data.positions.length
+            );
+            gameHelper.hangman_suggestion();
+        }
     }
     ///////////////////functions/////////////////////
     function ctHelperGetInfo(link) {
@@ -458,11 +393,13 @@
                 if (link.includes("bronze")) name = "Bronze Key";
                 else if (link.includes("gold")) name = "Golden Key";
                 else if (link.includes("silver")) name = "Silver Key";
+                else name = "Key";
                 break;
             case "chests":
                 if (link.includes("1.gif")) { name = "Gold Chest"; index = 0; }
                 else if (link.includes("2.gif")) { name = "Silver Chest"; index = 1; }
                 else if (link.includes("3.gif")) { name = "Bronze Chest"; index = 3; }
+                else { name = "Chest"; index = 4; }
                 break;
             case "combo_chest":
                 name = "Combination Chest";
@@ -473,66 +410,172 @@
         }
         return { type, name, index };
     }
-    function ctHelperChangeHTML(array, selector, label) {
-        const length = array.length;
-        const content = length ? array.map(element => `<p>${element[0]} at ${element[1]}, ${element[2]}&nbsp;</p>`).join("") : "";
-        document.querySelector(`.${selector}`).innerHTML = `<label>${label}(${length})</label><div class="content">${content}</div>`;
+    function directionText({ dx, dy }) {
+        if (!dx && !dy) return "Here";
+        const parts = [];
+        if (dx) parts.push(`${Math.abs(dx)} ${dx > 0 ? "right" : "left"}`);
+        if (dy) parts.push(`${Math.abs(dy)} ${dy > 0 ? "up" : "down"}`);
+        return parts.join(" · ");
     }
-    function initiate() {
-        if (window.location.href.includes("page=ctitemsFound")) {
-            createItemsTable();
-        } else {
-            createStorage();
-            addBox();
-            highlighter_css()
-            gamesHelper_css();
-            getItemInfoFromSheet()
-            //pruneOldFinds();
+
+    function makeArrow() {
+        const arrow = createElement("span", { class: "ctGuideArrow", "aria-hidden": "true" });
+        arrow.innerHTML = `<svg viewBox="0 0 32 32" fill="currentColor" stroke-linejoin="round">
+            <path d="M16 2 29 28 16 22 3 28Z" stroke="#142032" stroke-width="2.5"/>
+        </svg>`;
+        return arrow;
+    }
+
+    function pointArrow(arrow, target) {
+        // The SVG points up at zero. Torn's positive Y is north; CSS rotates clockwise.
+        arrow.style.setProperty("--ct-angle", `${Math.atan2(target.dx, target.dy)}rad`);
+        arrow.classList.toggle("ctArrived", target.distance === 0);
+    }
+
+    function placeMapGuide(root) {
+        if (!root || !guideTarget || !playerPosition) {
+            mapGuide?.remove();
+            return;
+        }
+        const layer = root.querySelector(".items-layer");
+        const tile = layer?.querySelector(".ct-item");
+        const map = root.querySelector(".ct-wrap") || root.closest(".ct-wrap");
+        if (!map && !tile) {
+            mapGuide?.remove();
+            return;
+        }
+        if (!mapGuide) {
+            mapGuide = makeArrow();
+            mapGuide.classList.add("ctMapGuide");
+        }
+        pointArrow(mapGuide, guideTarget);
+
+        // Use Torn's tile plane so the pointer follows map zoom and scrolling. Only
+        // use the plane when its coordinates agree with a find from the response.
+        const cell = parseFloat(tile?.style.width) || 30;
+        const x = Math.round(parseFloat(tile?.style.left) / cell);
+        const y = Math.round(-parseFloat(tile?.style.top) / cell);
+        const aligned = tile && nearby.some(item => Number(item.position.x) === x && Number(item.position.y) === y);
+        const parent = aligned ? layer : map;
+        if (!parent) {
+            mapGuide.remove();
+            return;
+        }
+        if (mapGuide.parentNode !== parent) parent.append(mapGuide);
+        mapGuide.classList.toggle("ctCompass", !aligned);
+        if (!aligned && getComputedStyle(map).position === "static") map.classList.add("ctGuideHost");
+        const radius = Math.min(1.15, guideTarget.distance * 0.6) * cell;
+        mapGuide.style.setProperty("--ct-radius", aligned ? `${radius}px` : "0px");
+        mapGuide.style.left = aligned ? `${(Number(playerPosition.x) + 0.5) * cell}px` : "30px";
+        mapGuide.style.top = aligned ? `${(0.5 - Number(playerPosition.y)) * cell}px` : "30px";
+    }
+
+    function renderMap() {
+        const box = document.querySelector(".hardyCTBox");
+        if (!box) return; // Replayed on mount, even if initMap arrived before the DOM.
+        box.hidden = /mapeditor|parametereditor|mymaps/.test(location.href);
+        if (box.hidden) {
+            guideTarget = null;
+            mapGuide?.remove();
+            return;
+        }
+        const items = [], chests = [];
+        for (const { image, position } of nearby) {
+            const info = ctHelperGetInfo(image.url);
+            const list = info.index === undefined ? items : chests;
+            const dx = position.x - playerPosition?.x;
+            const dy = position.y - playerPosition?.y;
+            const distance = Math.hypot(dx, dy);
+            const key = `${info.name}:${position.x}:${position.y}`;
+            list.push({ ...info, position, key, dx, dy, distance: Number.isFinite(distance) ? distance : Infinity });
+        }
+        items.sort((a, b) => a.distance - b.distance);
+        chests.sort((a, b) => a.index - b.index || a.distance - b.distance);
+        const targets = [...items, ...chests].filter(target => Number.isFinite(target.distance));
+        guideTarget = targets.find(target => target.key === pinnedTarget);
+        if (!guideTarget) {
+            pinnedTarget = null;
+            guideTarget = targets.sort((a, b) => a.distance - b.distance)[0];
+        }
+        placeMapGuide(document.querySelector("#christmastownroot"));
+        function showList(selector, title, list) {
+            const node = box.querySelector(selector);
+            node.querySelector("label").textContent = `${title} (${list.length})`;
+            node.querySelector(".content").replaceChildren(...list.map(target => {
+                const { name, position, key, distance } = target;
+                const text = `${name} at ${position.x}, ${position.y}`;
+                if (!Number.isFinite(distance)) {
+                    const line = document.createElement("p");
+                    line.textContent = text;
+                    return line;
+                }
+                const line = createElement("button", {
+                    class: "ctGuideRow", type: "button", "aria-pressed": String(key === pinnedTarget),
+                    title: `${text} — ${key === pinnedTarget ? "Unpin and follow the nearest find" : "Point the map arrow at this find"}`
+                });
+                line.classList.toggle("ctFollowing", target === guideTarget);
+                const arrow = makeArrow();
+                pointArrow(arrow, target);
+                const details = document.createElement("span");
+                const direction = document.createElement("strong");
+                direction.textContent = directionText(target) + (key === pinnedTarget ? " · Pinned" : "");
+                const coordinates = createElement("span", { class: "ctCoordinates" });
+                coordinates.textContent = ` at ${position.x}, ${position.y}`;
+                details.append(name, coordinates, direction);
+                line.append(arrow, details);
+                line.addEventListener("click", () => {
+                    pinnedTarget = key === pinnedTarget ? null : key;
+                    renderMap();
+                });
+                return line;
+            }));
+        }
+        showList(".hardyNearbyItems", "Nearby Items", items);
+        showList(".hardyNearbyChests", "Nearby Chests", chests);
+        if (latestInventory) {
+            box.querySelector(".ctHelperSpawnRate").textContent = `You have a spawn rate bonus of ${metadata.cache.spawn_rate}%.`;
+            box.querySelector(".ctHelperSpeedRate").textContent = `You have a speed rate bonus of ${metadata.cache.speed_rate}%.`;
         }
     }
-    function updateModifierText() {
-        setTimeout(() => {
-            document.querySelector(".ctHelperSpawnRate").innerHTML = `You have a spawn rate bonus of ${metadata.cache.spawn_rate}%.`;
-            document.querySelector(".ctHelperSpeedRate").innerHTML = `You have a speed rate bonus of ${metadata.cache.speed_rate}%.`;
-        }, 3000);
-    }
-    function addBox() {
-        if (!document.querySelector(".hardyCTBox")) {
-            waitForElement("#christmastownroot div[class^='appCTContainer']", 900, 999, "dhjdvefvasvduqwdufdevshacqweu").then((element) => {
+
+    function observeMap(root) {
+        let pending = false;
+        function refresh() {
+            pending = false;
+            const element = root.querySelector("div[class^='appCTContainer']");
+            if (element && !element.querySelector(".hardyCTBox")) {
                 const newBox = createElement("div", { 'class': 'hardyCTBox' });
                 newBox.innerHTML = `<div class="hardyCTHeader">Christmas Town Helper</div> <div class="hardyCTContent"> <div style="display: flex; align-items: center; justify-content: space-between;"> <div style="flex-grow: 1; text-align: center;"> <p class="ctHelperSpawnRate ctHelperSuccess">&nbsp;</p> <p class="ctHelperSpeedRate ctHelperSuccess">&nbsp;</p> </div> <button class="ctRecordLink"> <svg xmlns="http://www.w3.org/2000/svg" width="20" height="20" viewBox="0 0 16 16"> <path fill="currentColor" d="M8 6a2 2 0 1 0 0 4a2 2 0 0 0 0-4ZM7 8a1 1 0 1 1 2 0a1 1 0 0 1-2 0Zm3.618-3.602a.708.708 0 0 1-.824-.567l-.26-1.416a.354.354 0 0 0-.275-.282a6.072 6.072 0 0 0-2.519 0a.354.354 0 0 0-.275.282l-.259 1.416a.71.71 0 0 1-.936.538l-1.359-.484a.355.355 0 0 0-.382.095a5.99 5.99 0 0 0-1.262 2.173a.352.352 0 0 0 .108.378l1.102.931a.704.704 0 0 1 0 1.076l-1.102.931a.352.352 0 0 0-.108.378A5.986 5.986 0 0 0 3.53 12.02a.355.355 0 0 0 .382.095l1.36-.484a.708.708 0 0 1 .936.538l.258 1.416c.026.14.135.252.275.281a6.075 6.075 0 0 0 2.52 0a.353.353 0 0 0 .274-.281l.26-1.416a.71.71 0 0 1 .936-.538l1.359.484c.135.048.286.01.382-.095a5.99 5.99 0 0 0 1.262-2.173a.352.352 0 0 0-.108-.378l-1.102-.931a.703.703 0 0 1 0-1.076l1.102-.931a.352.352 0 0 0 .108-.378A5.985 5.985 0 0 0 12.47 3.98a.355.355 0 0 0-.382-.095l-1.36.484a.71.71 0 0 1-.111.03Zm-6.62.58l.937.333a1.71 1.71 0 0 0 2.255-1.3l.177-.97a5.105 5.105 0 0 1 1.265 0l.178.97a1.708 1.708 0 0 0 2.255 1.3L12 4.977c.255.334.467.698.63 1.084l-.754.637a1.704 1.704 0 0 0 0 2.604l.755.637a4.99 4.99 0 0 1-.63 1.084l-.937-.334a1.71 1.71 0 0 0-2.255 1.3l-.178.97a5.099 5.099 0 0 1-1.265 0l-.177-.97a1.708 1.708 0 0 0-2.255-1.3L4 11.023a4.987 4.987 0 0 1-.63-1.084l.754-.638a1.704 1.704 0 0 0 0-2.603l-.755-.637a5.06 5.06 0 0 1 .63-1.084Z"></path> </svg> </button> </div> <div class="nearby-items-chests"> <div class="hardyNearbyItems"> <label>Nearby Items(0)</label> <div class="content"></div> </div> <div class="hardyNearbyChests"> <label>Nearby Chests(0)</label> <div class="content"></div> </div> </div> </div>`;
-                element.insertBefore(newBox, element.firstChild.nextSibling);
-                newBox.querySelector(".ctRecordLink").addEventListener("click", (event) => {
-                    createPreferencesBox('#hardy_pref_box_q-links');
-                })
-                metadata.settings.spawn = 1;
-                metadata.settings.speed = 1;
-            }).catch(error => {
-                console.log(error);
-            });
-        }
-        let pageUrl = window.location.href;
-        if (pageUrl.includes("mapeditor") || pageUrl.includes("parametereditor") || pageUrl.includes("mymaps")) {
-            document.querySelector(".hardyCTBox").style.display = "none";
-        } else {
-            const box = document.querySelector(".hardyCTBox")
-            if (box) {
-                box.style.display = "block";
+                element.insertBefore(newBox, element.children[1] ?? null);
+                const settings = newBox.querySelector(".ctRecordLink");
+                settings.type = "button";
+                settings.setAttribute("aria-label", "Christmas Town Helper preferences");
+                settings.addEventListener("click", createPreferencesBox);
+                renderMap();
             }
+            highlightItems(root);
+            highlightNPC(root);
+            placeMapGuide(root);
         }
-        //hideDoctorn(); TODOOO
+        // Torn can replace map nodes after its fetch handler has already run.
+        const observer = new MutationObserver(changes => {
+            if (pending || changes.every(change => change.target.closest(".hardyCTBox, .ctHelperGameBox"))) return;
+            pending = true;
+            requestAnimationFrame(refresh);
+        });
+        observer.observe(root, { childList: true, subtree: true, attributeFilter: ["src", "fill"] });
+        window.addEventListener("hashchange", renderMap);
+        refresh();
     }
-    function highlightItems() {
-        const items = document.querySelectorAll(".items-layer .ct-item");
+    function highlightItems(root) {
+        const items = root.querySelectorAll(".items-layer .ct-item");
         const obj = { "Mystery Gift": "items", "Gold Chest": "gold_chest", "Silver Chest": "silver_chest", "Bronze Chest": "bronze_chest", "Combination Chest": "combo_chest", "Golden Key": "chest_keys", "Silver Key": "chest_keys", "Bronze Key": "chest_keys" };
         for (const item of items) {
-            const link = item.querySelector("img").src;
-            const info = ctHelperGetInfo(link);
-            const name = info.name;
-            const key = obj[name];
+            const link = item.querySelector("img")?.getAttribute("src");
+            const key = link && obj[ctHelperGetInfo(link).name];
             if (key && saved.checkbox[key] === "yes") {
-                item.setAttribute(`hardy_highlight_${key}`, "yes");
-            }
+                item.dataset.ctHighlight = key;
+            } else delete item.dataset.ctHighlight;
         }
     }
     function highlighter_css() {
@@ -540,7 +583,7 @@
         const array = [];
         for (const element of ["items", "gold_chest", "combo_chest", "silver_chest", "bronze_chest", "chest_keys"]) {
             if (saved.checkbox[element] === "yes") {
-                to_be_highlighted_items.push(`.items-layer .ct-item[hardy_highlight_${element}="yes"]`);
+                to_be_highlighted_items.push(`.items-layer .ct-item[data-ct-highlight="${element}"]`);
                 array.push(element);
             }
         }
@@ -549,9 +592,9 @@
             const styleAll = ` {
                 position: absolute;
                 border-radius: 50%;
-                animation: 2s ease-in-out infinite pulse;
+                animation: 2s ease-in-out infinite ct-helper-pulse;
             }
-            @keyframes pulse {
+            @keyframes ct-helper-pulse {
                 0%, 100% {
                     transform: scale(1);
                     opacity: .5;
@@ -565,7 +608,7 @@
             for (const element of array) {
                 const color = saved.color[`color_${element}`];
                 styleString += `
-                .items-layer .ct-item[hardy_highlight_${element}="yes"] {
+                .items-layer .ct-item[data-ct-highlight="${element}"] {
                     border: 10px solid ${color};
                 }`;
             }
@@ -590,18 +633,14 @@
         }
     }
 
-    function highlightNPC() {
-        const npcList = document.querySelectorAll(".ct-user.npc");
+    function highlightNPC(root) {
+        const npcList = root.querySelectorAll(".ct-user.npc");
         for (const npc of npcList) {
-            if (npc.querySelector("svg").getAttribute("fill").toUpperCase() === "#FA5B27") {
-                if (saved.checkbox["highlight_santa"] === "yes") {
-                    npc.setAttribute("npctype", "santa");
-                }
-            } else {
-                if (saved.checkbox["highlight_npc"] === "yes") {
-                    npc.setAttribute("npctype", "other");
-                }
-            }
+            const fill = npc.querySelector("svg")?.getAttribute("fill");
+            const santa = fill?.toUpperCase() === "#FA5B27";
+            if (fill && saved.checkbox[santa ? "highlight_santa" : "highlight_npc"] === "yes") {
+                npc.setAttribute("npctype", santa ? "santa" : "other");
+            } else npc.removeAttribute("npctype");
         }
     }
     //For Hangman
@@ -627,27 +666,19 @@
         return obj.count;
     }
     /// pre-made functions
-    function waitForElement(selector, duration, maxTries, identifier) {
-        return new Promise(function (resolve, reject) {
-            const value = Math.floor(Math.random() * 1000000000);
-            waitObj[identifier] = value;
-            let attempts = 0;
-            const intervalId = setInterval(() => {
-                if (attempts > maxTries) {
-                    clearInterval(intervalId);
-                    reject(`Selector Listener Expired: ${selector}, Reason: Dead bcoz u didnt cum on time!!!!`);
-                } else if (waitObj[identifier] !== value) {
-                    clearInterval(intervalId);
-                    reject(`Selector Listener Expired: ${selector}, Reason: Dead coz u didnt luv me enough and got another SeLecTor!!!!`);
-                }
-                const element = document.querySelector(selector);
-                if (element) {
-                    clearInterval(intervalId);
-                    resolve(element);
-                }
-                attempts += 1;
-            }, duration);
+    function whenAvailable(selector, callback) {
+        const match = document.querySelector(selector);
+        if (match) return callback(match);
+        const observer = new MutationObserver(() => {
+            const element = document.querySelector(selector);
+            if (element) {
+                observer.disconnect();
+                clearTimeout(timeout);
+                callback(element);
+            }
         });
+        observer.observe(document.body, { childList: true, subtree: true });
+        const timeout = setTimeout(() => observer.disconnect(), 60000);
     }
     function createElement(tagName, attributes) {
         const element = document.createElement(tagName);
@@ -657,39 +688,19 @@
         return element;
     }
     function createStorage() {
-        const info = GM_getValue("cthelper_hardy_prefs");
-        if (!info) {
-            saved = {};
-            saved.color = {};
-            for (const option in options) {
-                const type = option;
-                if (type === "checkbox") {
-                    if (!saved.checkbox) {
-                        saved.checkbox = {};
-                    }
-                    for (const checkbox in options.checkbox) {
-                        saved.checkbox[checkbox] = options.checkbox[checkbox].def;
-                        if (options.checkbox[checkbox].color) {
-                            saved.color[`color_${checkbox}`] = options.checkbox[checkbox].color;
-                        }
-                    }
-                } /*else {
-                    if (!saved.misc) {
-                        saved.misc = {};
-                    }
-                    saved.misc[option] = options[option];
-                }*/
-            }
-            savePrefs();
-        } else {
-            saved = JSON.parse(info);
-            for (const title in options.checkbox) {
-                if (!saved.checkbox[title]) {
-                    saved.checkbox[title] = options.checkbox[title].def;
-                }
-                if (!saved.color[`color_${title}`] && options.checkbox[title].color) {
-                    saved.color[`color_${title}`] = options.checkbox[title].color;
-                }
+        let prefs;
+        try {
+            prefs = JSON.parse(GM_getValue("cthelper_hardy_prefs", "{}"));
+        } catch {
+            console.warn("CT Helper: unreadable preferences, using defaults.");
+        }
+        saved = { checkbox: {}, color: {} };
+        for (const [key, option] of Object.entries(options.checkbox)) {
+            const value = prefs?.checkbox?.[key];
+            saved.checkbox[key] = ["yes", "no"].includes(value) ? value : option.def;
+            if (option.color) {
+                const color = prefs?.color?.[`color_${key}`];
+                saved.color[`color_${key}`] = /^#[0-9a-f]{6}$/i.test(color) ? color : option.color;
             }
         }
         chirp_sound.getLast();
@@ -715,18 +726,11 @@
     function savePrefs() {
         GM_setValue("cthelper_hardy_prefs", JSON.stringify(saved));
     }
-    function preferenceHandler(inpType, name, def, opt) {
-        if (saved.checkbox[name]) {
-            return saved.checkbox[name] === "yes" ? " checked" : "";
-        } else {
-            saved.checkbox[name] = def;
-            return def === "yes" ? " checked" : "";
-        }
-    }
-    function createPreferencesBox(selector) {
-        const prefBox = document.querySelector(selector);
+    function createPreferencesBox() {
+        const id = "hardy_pref_box_q-links";
+        const prefBox = document.getElementById(id);
         if (!prefBox) {
-            const box = createElement("div", { "id": selector, "class": "hardy_modal_dialog" });
+            const box = createElement("div", { id, class: "hardy_modal_dialog" });
             box.innerHTML = `<div class="hardy_modal"><div class="hardy_modal_header"><label>Christmas Town Helper Preferences</label></div><div style="text-align: right;"><button class="hardy_modal_close">Close</button></div><div style="overflow: auto;"><div class="hardy_modal_content"></div><div class="hardy_modal_msg"></div></div></div>`;
             box.querySelector(".hardy_modal_close").addEventListener("click", () => {
                 box.remove();
@@ -736,10 +740,8 @@
             for (const checkbox in checkboxes) {
                 const info = options.checkbox[checkbox].name;
                 const color = options.checkbox[checkbox].color;
-                html += `<label>${info}: </label>${color ? `<input type="color" name="color_${checkbox}" value="${saved.color[`color_${checkbox}`]}">` : ''}<input type="checkbox" name="${checkbox}" ${preferenceHandler("checkbox", checkbox, options.checkbox[checkbox].def, "")}><br>`;
+                html += `<label for="ct_${checkbox}">${info}: </label>${color ? `<input type="color" aria-label="${info} color" name="color_${checkbox}" value="${saved.color[`color_${checkbox}`]}">` : ''}<input type="checkbox" id="ct_${checkbox}" name="${checkbox}" ${checkboxes[checkbox] === "yes" ? "checked" : ""}><br>`;
             }
-            console.log(saved);
-            //html += `<br><p>Miscellaneous</p><label>API Key(Public): </label><input type="text" name="api_ct" value="${saved.misc.api_ct}"><br>`;
             html += `<button class="hardy-save-prefs">Save</button> <button class="hardy-ct-itemstable">Items Table</button>`;
             box.querySelector(".hardy_modal_content").innerHTML = html;
             const firstgameHelperLabel = box.querySelector('input[name="wreath"]').previousSibling;
@@ -751,37 +753,13 @@
             pElement.innerText = "Miscellaneous";
             chirpAlertLabel.parentNode.insertBefore(pElement, chirpAlertLabel);
             document.body.insertBefore(box, document.body.firstChild);
-            box.querySelectorAll('input[type="color"]').forEach((input) => {
-                input.onchange = function () {
-                    input.setAttribute("value", this.value);
-                };
-            });
-
             box.querySelector(".hardy-save-prefs").addEventListener("click", () => {
-                const inputs = box.querySelectorAll("input");
-                for (const input of inputs) {
-                    const inpType = input.getAttribute("type");
-                    const name = input.getAttribute("name");
-                    if (inpType === "checkbox") {
-                        if (input.checked === true) {
-                            saved.checkbox[name] = "yes";
-                        } else {
-                            saved.checkbox[name] = "no";
-                        }
-                    } else if (inpType === "color") {
-                        saved.color[`${name}`] = document.querySelector(`input[name="${name}"]`).getAttribute("value");
-                    }
-                    /* else if (inpType === "text") {
-                        const value = input.value;
-                        if (value === null || value === "" || typeof value === "undefined") {
-                            saved.misc[name] = "";
-                        } else {
-                            saved.misc[name] = value;
-                        }
-                    } */
+                for (const input of box.querySelectorAll("input")) {
+                    if (input.type === "checkbox") saved.checkbox[input.name] = input.checked ? "yes" : "no";
+                    if (input.type === "color") saved.color[input.name] = input.value;
                 }
                 savePrefs();
-                box.querySelector(".hardy_modal_msg").innerHTML = `Preferences have been saved successfully!! Refresh page to ensure that the changes are synced properly.`;
+                box.querySelector(".hardy_modal_msg").textContent = "Preferences saved. Refresh to apply all changes.";
             });
             box.querySelector(".hardy-ct-itemstable").addEventListener("click", () => {
                 window.location.href = "https://www.torn.com/christmas_town.php#/page=ctitemsFound";
@@ -863,51 +841,48 @@
         return rot;
     }
 
-    function garlandColor(clicks) {
-        if (!document.querySelector('div[ct_garland_xy_info="x_0_y_0"]')) {
-            clearInterval(cdForGarland);
-            const rows = document.querySelectorAll('div[class^="ctMiniGameWrapper"] div[class^="fixedSizeBoard"] div[class^="tileRow"]');
-            let a = 0;
-            let b = 0;
-            for (const row of rows) {
-                const cols = row.querySelectorAll('div[class^="tile"]');
-                for (const col of cols) {
-                    col.setAttribute("ct_garland_xy_info", `x_${a}_y_${b}`);
-                    b += 1;
-                    if (b === 5) {
-                        b = 0;
-                        a += 1;
-                    }
-                }
+    function garlandColor(clicks, retries = 20) {
+        const rows = document.querySelectorAll('div[class^="ctMiniGameWrapper"] div[class^="fixedSizeBoard"] div[class^="tileRow"]');
+        const tiles = Array.from(rows, row => row.querySelectorAll('div[class^="tile"]'));
+        if (tiles.length !== 5 || tiles.some(row => row.length !== 5)) {
+            if (retries > 0) garlandStart = setTimeout(() => garlandColor(clicks, retries - 1), 250);
+            else {
+                gameHelper.html = '<label class="ctHelperError">Could not locate the Garland tiles.</label>';
+                gameHelper.update();
             }
-            for (const click of clicks) {
-                const x = click[0];
-                const y = click[1];
-                const num = click[2];
-                const cell = document.querySelector(`div[ct_garland_xy_info="x_${x}_y_${y}"]`);
-                if (cell) {
-                    cell.setAttribute("ct_garland_clicks", `num_${num}`);
-                    cell.addEventListener("click", (e) => {
-                        const txt = e.target.getAttribute("ct_garland_clicks");
-                        if (txt) {
-                            const num = Number(txt.replace("num_", ""));
-                            const rem = num - 1;
-                            e.target.setAttribute("ct_garland_clicks", `num_${rem}`);
-                        }
-                    })
-                }
-            }
-            cdForGarland = setInterval(() => {
-                garlandColor(clicks)
-            }, 2000);
+            return;
+        }
+        garlandEvents = new AbortController();
+        for (const [x, y, num] of clicks) {
+            const cell = tiles[x][y];
+            let remaining = num;
+            cell.setAttribute("ct_garland_clicks", `num_${remaining}`);
+            cell.addEventListener("click", () => {
+                if (remaining > 0) cell.setAttribute("ct_garland_clicks", `num_${--remaining}`);
+            }, { signal: garlandEvents.signal });
         }
     }
+    function readItems(key) {
+        try {
+            const data = JSON.parse(localStorage.getItem(key) ?? '{"items":{}}');
+            if (data?.items && typeof data.items === "object" && !Array.isArray(data.items)) return data;
+        } catch {
+            // Preserve unreadable finds so the user can recover them.
+        }
+        console.warn(`CT Helper: could not read ${key}.`);
+        return null;
+    }
     function getRecordedPrizes() {
-        const storedInfo = localStorage.getItem("ctHelperFound") || '{"items":{}}';
-        return JSON.parse(storedInfo);
+        return readItems("ctHelperFound");
     }
     function setRecordPrizes(obj) {
-        localStorage.setItem("ctHelperFound", JSON.stringify(obj));
+        try {
+            localStorage.setItem("ctHelperFound", JSON.stringify(obj));
+            return true;
+        } catch {
+            console.warn("CT Helper: could not save finds. Check browser storage.");
+            return false;
+        }
     }
 
     function getItemInfoFromSheet() {
@@ -915,23 +890,24 @@
         const updateInterval = 14400;
         const requestTimeout = 20000;
         const lastUpdate = GM_getValue("last_update_item_metadata", 0);
-        if ((Date.now() / 1000) - lastUpdate > updateInterval) {
+        if ((Date.now() / 1000) - lastUpdate > updateInterval || !localStorage.getItem("ctHelperItemInfo")) {
             GM_xmlhttpRequest({
                 method: 'GET',
                 url: apiUrl,
+                anonymous: true,
                 timeout: requestTimeout,
                 onload: function (response) {
                     try {
                         const data = JSON.parse(response.responseText);
-                        if (data && Array.isArray(data.items)) {
-                            let itemsObject = {
-                                items: data.items.reduce((acc, item) => {
-                                    let [id, name, value] = item;
-                                    acc[id] = { name, value };
-                                    return acc;
-                                }, {})
-                            };
-                            localStorage.setItem('ctHelperItemInfo', JSON.stringify(itemsObject));
+                        if (Array.isArray(data?.items)) {
+                            const items = {};
+                            for (const row of data.items) {
+                                if (!Array.isArray(row)) continue;
+                                const [id, name, value] = row;
+                                if (/^\d+$/.test(id) && typeof name === "string") items[id] = { name, value };
+                            }
+                            if (!Object.keys(items).length) return;
+                            localStorage.setItem('ctHelperItemInfo', JSON.stringify({ items }));
                             GM_setValue("last_update_item_metadata", (Date.now() / 1000));
                         }
                     } catch (error) {
@@ -948,25 +924,15 @@
         }
     }
     function createItemsTable() {
-        waitForElement(".content-wrapper", 1000, 40, "bdhhfbjvefefnleirfv").then(() => {
+        whenAvailable(".content-wrapper", wrapper => {
             if (document.querySelector('.hardyCTBox2')) return;
 
-            const wrapper = document.querySelector('.content-wrapper');
             const container = document.createElement('div');
             container.className = 'hardyCTBox2';
             container.innerHTML = '<div class="hardyCTTable" style="overflow-x:auto;"></div><button id="hardyctHelperdelete">Delete Finds</button><button id="go_to_ct">Go back to Christmas Town</button><div class="hardyCTtextBox"></div>';
             wrapper.appendChild(container);
             container.addEventListener('click', handleButtonClick);
             populateItemTable();
-            setTimeout(() => {
-                const table = document.querySelector('#hardyCTTable-items-Found');
-                if (table) {
-                    const instance = new SourTable(table, [0]);
-                    instance.initiate();
-                    instance.sort(4, "desc");
-                }
-            }, 1000);
-
 
             function handleButtonClick(e) {
                 const { id } = e.target;
@@ -992,7 +958,7 @@
             }
 
             function clearSavedData() {
-                localStorage.setItem('ctHelperFound', JSON.stringify({ items: {} }));
+                if (!setRecordPrizes({ items: {} })) return showErrorMessage("Unable to delete finds. Check browser storage.");
                 updateTextBox('<label class="ctHelperSuccess">Data deleted!</label>');
                 clearTableContent();
             }
@@ -1003,61 +969,65 @@
             }
 
             function populateItemTable() {
-                const itemData = localStorage.getItem('ctHelperItemInfo');
-                const marketValueData = itemData ? JSON.parse(itemData) : null;
-
-                if (!marketValueData) {
-                    showErrorMessage(
-                        'Unable to get data from the spreadsheet. Kindly refresh the page. Contact Father [2131687] if the problem persists.'
-                    );
-                    return;
-                }
-
                 const savedData = getRecordedPrizes();
-                if (!Object.keys(savedData.items).length) {
+                if (!savedData) return showErrorMessage("Saved finds are unreadable. Recording is paused to preserve them.");
+                const entries = Object.entries(savedData.items).filter(([id, count]) =>
+                    /^\d+$/.test(id) && Number.isSafeInteger(Number(count)) && Number(count) > 0);
+                if (!entries.length) {
                     showErrorMessage("You haven't found any items yet. Try again later!");
                     return;
                 }
 
-                displayItemTable(savedData.items, marketValueData.items);
+                displayItemTable(entries, readItems("ctHelperItemInfo")?.items ?? {});
             }
 
             function showErrorMessage(message) {
                 document.querySelector('.hardyCTtextBox').innerHTML = `<label class="ctHelperError">${message}</label>`;
             }
 
-            function displayItemTable(savedItems, marketItems) {
-                let calc = { totalValue: 0, count: 0 };
-                const rows = Object.entries(savedItems)
-                    .map(([id, count]) => {
-                        const item = marketItems[id];
-                        const price = count * item.value;
-                        calc.totalValue += price;
-                        calc.count += count;
-
-                        return `
-                        <tr>
-                            <td><img src="/images/items/${id}/medium.png" alt="${item.name}"></td>
-                            <td><label>${item.name}</label></td>
-                            <td><label>${count}</label></td>
-                            <td><label>$${formatNumber(item.value)}</label></td>
-                            <td><label>$${formatNumber(price)}</label></td>
-                        </tr>`;
-                    })
-                    .sort((a, b) => b.price - a.price);
-
-                document.querySelector('.hardyCTTable').innerHTML = `
+            function displayItemTable(entries, marketItems) {
+                let count = 0, pricedCount = 0, total = 0;
+                const host = container.querySelector(".hardyCTTable");
+                host.innerHTML = `
                 <table id="hardyCTTable-items-Found">
-                <thead>
+                    <thead>
                     <tr><th>Image</th><th>Item Name</th><th>Amount</th><th>Price</th><th>Total</th></tr>
                     </thead>
-                    <tbody>
-                    ${rows.join('')}
-                    </tbody>
-                </table>
-                <p>Total value: $${formatNumber(calc.totalValue)}</p>
-                <p>Number of Items: ${calc.count}</p>
-                <p>Average value of an item: $${formatNumber(Math.round(calc.totalValue / calc.count))}</p>`;
+                    <tbody></tbody>
+                </table>`;
+                const table = host.querySelector("table");
+                for (const [id, amount] of entries) {
+                    const item = marketItems[id];
+                    const quantity = Number(amount);
+                    const price = Number(String(item?.value ?? "").trim() || NaN);
+                    const known = Number.isFinite(price) && price >= 0;
+                    count += quantity;
+                    if (known) {
+                        total += price * quantity;
+                        pricedCount += quantity;
+                    }
+                    const row = table.tBodies[0].insertRow();
+                    row.insertCell().append(createElement("img", { src: `/images/items/${id}/medium.png`, alt: "" }));
+                    // Names come from an external spreadsheet. Treat them as text.
+                    row.insertCell().textContent = item?.name || `Item #${id}`;
+                    row.insertCell().textContent = quantity;
+                    row.insertCell().textContent = known ? `$${formatNumber(price)}` : "Unknown";
+                    row.insertCell().textContent = known ? `$${formatNumber(price * quantity)}` : "Unknown";
+                }
+                const sorter = new SourTable(table, [0]);
+                sorter.addCustomParseFunction(1, name => name);
+                for (const column of [3, 4]) {
+                    sorter.addCustomParseFunction(column, text => text === "Unknown" ? -1 : Number(text.replace(/[$,]/g, "")));
+                }
+                sorter.initiate();
+                sorter.sort(4, "desc");
+                const summary = document.createElement("p");
+                summary.textContent = `Number of items: ${count}. `;
+                if (pricedCount) {
+                    summary.textContent += `Total value: $${formatNumber(total)}. Average: $${formatNumber(Math.round(total / pricedCount))}. `;
+                }
+                if (count > pricedCount) summary.textContent += `Items without prices excluded from values: ${count - pricedCount}.`;
+                host.append(summary);
             }
         })
     }
@@ -1065,73 +1035,13 @@
     function formatNumber(num) {
         return num.toString().replace(/(\d)(?=(\d{3})+(?!\d))/g, '$1,')
     }
-    function pruneOldFinds() {
-        const last_prune = GM_getValue("last_prune");
-        const stamp = Math.round(Date.now() / 1000);
-        if (last_prune === null || typeof last_prune == "undefined" || last_prune == 0) {
-            GM_setValue("last_prune", stamp);
-        } else {
-            if ((stamp - last_prune) >= 7776000) {
-                localStorage.setItem('ctHelperFound', JSON.stringify({ items: {} }));
-                GM_setValue("last_prune", stamp);
-            }
-        }
-    }
-    const innerWidth = window.innerWidth;
-    if (innerWidth <= 600) {
+    function addStyles() {
         // General
         GM_addStyle(`.ct-user-wrap .user-map:before { display: none; }
 .hardyGameBoxContent { background-color: #f2f2f2; border: 1px solid #ccc; border-radius: 0 0 10px 10px; max-height: 150px; margin-bottom: 5px; padding: 10px; }
 .helcostrDoesntLikeGreenCommas { color: black; }
-.hardyCTBox { background-color: #f2f2f2; border: 1px solid #ccc; border-radius: 10px; max-height: 250px; }
-.hardyCTHeader { background-color: #200505; color: #f2f2f2; padding: 6px; font-size: 1.5em; font-weight: bold; text-align: center; border-radius: 10px 10px 0 0; }
-.hardyCTContent { padding: 10px; font-size: 1.2em; }
-.ctRecordLink { color: #121212; border: none; padding: 8px; cursor: pointer; }
-.nearby-items-chests { display: flex; justify-content: space-between; margin-top: 10px; }
-.hardyNearbyItems, .hardyNearbyChests { background-color: #f9f9f9; padding: 5px; border: 1px solid #ddd; border-radius: 8px; flex: 1;}
-.hardyNearbyItems { margin-right: 5px; }
-.hardyNearbyChests { margin-left: 5px; }
-.hardyNearbyItems label, .hardyNearbyChests label { display: block; text-align: center; font-weight: bold; font-size: 1.1em; }
-.hardyNearbyItems .content, .hardyNearbyChests .content { padding: 10px; border-radius: 5px; text-align: left; font-size: 0.7em; line-height: 1.1; overflow-y: auto; max-height: 80px; }
-.ctHelperSuccess { color: green; font-weight: bold; }
-.hardyCTContent > div:first-child { display: flex; align-items: center; justify-content: space-between; }
-.hardyCTContent > div:first-child > div { text-align: center; flex-grow: 1; }
-
-body.dark-mode .hardyCTHeader { background-color: #191919; }
-body.dark-mode .hardyCTBox { background-color: #333; border: 1px solid #444; }
-body.dark-mode .hardyCTContent { color: #ddd; }
-body.dark-mode .ctRecordLink { color: #f0f0f0; }
-body.dark-mode .helcostrDoesntLikeGreenCommas { color: white; }
-body.dark-mode .hardyNearbyItems, body.dark-mode .hardyNearbyChests { background-color: #2c2c2c; border: 1px solid #555; color: #ddd; }
-body.dark-mode .ctHelperSuccess { color: lightgreen; }
-body.dark-mode .hardyGameBoxContent { background-color: #333; }
-.hardyCTTypoAnswer { padding: 5px 6px; background-color: #4a9f33; color: white; margin: 5px; border-radius: 5px; }
-.hardyCTTypoAnswer:hover, .hardyCTTypoAnswer:focus { color: white; }`);
-        //Dialog
-        GM_addStyle(`.hardy_modal_dialog { position: fixed; z-index: 10211; padding-top: 6px; left: 0; top: 0; width: 100%; height: 80%; background-color: rgba(0, 0, 0, 0.4); }
-.hardy_modal { position: absolute; top: 50%; left: 50%; height: auto; max-height: 80%; transform: translate(-50%, -50%); background-color: #f2f2f2; max-width: 70%; width: 80%; border-radius: 0.5rem; overflow: auto; box-shadow: 0px 4px 10px rgba(0, 0, 0, 0.2); }
-.hardy_modal_header { background-color: #000; text-align: center; color: #fff; border-radius: 6px 6px 0 0; padding: 5px; width: 100%; }
-.hardy_modal_close { padding: 5px 8px; background-color: #d76767; border-radius: 6px; margin: 5px; border: none; cursor: pointer; font-weight: bold; }
-.hardy_modal_content { margin: 4px; display: block; padding: 10px; overflow-y: auto; overflow-x: auto;}
-.hardy-save-prefs { background-color: #40d546; color: #000; padding: 5px 8px; border-radius: 6px; cursor: pointer; font-size: 1em; font-weight: bold; margin-top: 15px; }
-.hardy_modal_msg { margin: 10px; padding: 5px; color: #191919; font-size: 0.9em; text-align: center; }
-body.dark-mode .hardy_modal { background-color: #333; }
-body.dark-mode .hardy_modal_header { background-color: #191919; }
-body.dark-mode .hardy_modal_close { background-color: #d76767; color: #e2dbdb; }
-body.dark-mode .hardy-save-prefs { background-color: #4CAF50; color: #e2dbdb; }
-body.dark-mode .hardy_modal_msg { color: white; }
-.hardy_modal_content p { text-align: center; font-size: 1.2em; font-weight: bold; }
-.hardy_modal_content label { display: inline-block; width: 70%; margin-bottom: 10px; font-size: 1em; font-weight: bold; vertical-align: middle; }
-.hardy_modal_content input[type = "checkbox"] { margin-left: 10px; vertical-align: middle; }
-.hardy_modal_content input[type = "checkbox"] { transform: scale(1.2); }
-.hardy_modal_content div { margin-bottom: 15px; }
-.hardy-ct-itemstable { background-color: #3a8fe2; color: white; padding: 5px 8px; border-radius: 6px; cursor: pointer; font-size: 1em; margin-top: 15px; }`);
-    } else {
-        // General
-        GM_addStyle(`.ct-user-wrap .user-map:before { display: none; }
-.hardyGameBoxContent { background-color: #f2f2f2; border: 1px solid #ccc; border-radius: 0 0 10px 10px; max-height: 150px; margin-bottom: 5px; padding: 10px; }
-.helcostrDoesntLikeGreenCommas { color: black; }
-.hardyCTBox { background-color: #f2f2f2; border: 1px solid #ccc; border-radius: 10px; max-height: 250px; }
+.hardyCTBox { background-color: #f2f2f2; border: 1px solid #ccc; border-radius: 10px; margin-bottom: 5px; }
+.hardyCTBox p { margin: 2px 0; }
 .hardyCTHeader { background-color: #200505; color: #f2f2f2; padding: 6px; font-size: 1.5em; font-weight: bold; text-align: center; border-radius: 10px 10px 0 0; }
 .hardyCTContent { padding: 10px; font-size: 1.2em; }
 .ctRecordLink { color: #121212; border: none; padding: 8px; cursor: pointer; }
@@ -1173,10 +1083,13 @@ body.dark-mode .hardy_modal_msg { color: white; }
 .hardy_modal_content input[type = "checkbox"] { margin-left: 10px; vertical-align: middle; }
 .hardy_modal_content input[type = "checkbox"] { transform: scale(1.2); }
 .hardy_modal_content div { margin-bottom: 15px; }
-.hardy-ct-itemstable { background-color: #3a8fe2; color: white; padding: 5px 8px; border-radius: 6px; cursor: pointer; font-size: 1em; margin-top: 15px; }`);
-    }
-    //Table
-    GM_addStyle(`.hardyCTBox2 { padding: 20px; background-color: #f9f9f9; border: 1px solid #ddd; border-radius: 8px; margin-top: 20px; font-family: Arial, sans-serif; box-shadow: 0 2px 8px rgba(0, 0, 0, 0.1); }
+.hardy-ct-itemstable { background-color: #3a8fe2; color: white; padding: 5px 8px; border-radius: 6px; cursor: pointer; font-size: 1em; margin-top: 15px; }
+@media (max-width: 600px) {
+    .hardy_modal { width: 92%; }
+    .hardyNearbyItems .content, .hardyNearbyChests .content { font-size: 0.8em; padding: 4px; }
+}`);
+        // Table
+        GM_addStyle(`.hardyCTBox2 { padding: 20px; background-color: #f9f9f9; border: 1px solid #ddd; border-radius: 8px; margin-top: 20px; font-family: Arial, sans-serif; box-shadow: 0 2px 8px rgba(0, 0, 0, 0.1); }
 body.dark-mode .hardyCTBox2 { background-color: #1e1e1e; border: 1px solid #333; box-shadow: 0 2px 8px rgba(255, 255, 255, 0.1); color: #f0f0f0; }
 .hardyCTTable { width: 100%; overflow-x: auto; margin-top: 20px; }
 .hardyCTTable table { width: 100%; border-collapse: collapse; text-align: left; }
@@ -1207,12 +1120,50 @@ button#hardyctHelperSave { background-color: #28a745; color: white; }
 button#hardyctHelperdelete { background-color: #007bff; color: white; }
 button#go_to_ct { background-color: #327732; color: white; }
 body.dark-mode button#hardyctHelperdelete { background-color: #0056b3; }
-hardy_modal_content button:hover, .hardyCTBox2 button:hover { opacity: 0.9; }
+.hardy_modal_content button:hover, .hardyCTBox2 button:hover { opacity: 0.9; }
 .hardyCTtextBox { margin-top: 10px; padding: 10px; background-color: #fff5f5; border: 1px solid #f5c2c2; border-radius: 5px; color: #d9534f; }
 body.dark-mode .hardyCTtextBox { background-color: #2a1d1d; border: 1px solid #a03a3a; color: #ff6f6f; }
-.ctRecordLink { display: inline-block; margin: 10px 0; text-decoration: none; color: #007bff; font-weight: bold; }
+.ctRecordLink { display: inline-block; margin: 0; background: transparent; text-decoration: none; color: #007bff; font-weight: bold; }
 body.dark-mode .ctRecordLink { color: #4ba3ff; }
-.ctRecordLink:hover { text-decoration: underline; }`);
+.ctRecordLink:hover { text-decoration: underline; }
+.hardyNearbyItems, .hardyNearbyChests { min-width: 0; }
+.hardyCTBox .nearby-items-chests .content { padding: 4px; max-height: 100px; }
+.hardyCTBox .ctGuideRow {
+    display: flex; align-items: center; gap: 6px; width: 100%; box-sizing: border-box;
+    background: transparent; color: inherit; border: 1px solid transparent; border-radius: 6px;
+    font: inherit; line-height: 1.3; text-align: left; padding: 4px; cursor: pointer;
+}
+.ctGuideRow strong { display: block; font-weight: bold; }
+.hardyCTBox .ctGuideRow.ctFollowing { background: #0a977c19; border-color: #11846f; }
+.hardyCTBox .ctGuideRow:hover, .hardyCTBox .ctGuideRow:focus-visible { background: #399af329; border-color: #388acc; }
+.ctGuideArrow {
+    display: block; flex: none; width: 22px; height: 22px; color: #56d4ff; pointer-events: none;
+    transform: rotate(var(--ct-angle)); box-sizing: border-box;
+}
+.ctGuideArrow svg { display: block; width: 100%; height: 100%; }
+.ctFollowing .ctGuideArrow, .ctGuideArrow.ctMapGuide { color: #ffe245; }
+.ct-wrap.ctGuideHost { position: relative; }
+.ctGuideArrow.ctMapGuide {
+    position: absolute; z-index: 30; width: 30px; height: 30px;
+    transform: translate(-50%, -50%) rotate(var(--ct-angle)) translateY(calc(-1 * var(--ct-radius)));
+    filter: drop-shadow(0 0 2px white) drop-shadow(0 1px 2px #111);
+}
+.ctMapGuide.ctCompass { width: 38px; height: 38px; padding: 3px; border-radius: 50%; background: #132131df; }
+.ctGuideArrow.ctArrived { border-radius: 50%; background: #52efb4; border: 3px solid #142032; box-shadow: inset 0 0 0 3px white; }
+.ctGuideArrow.ctArrived svg { display: none; }
+.ctMapGuide.ctArrived { background: transparent; border-color: #52efb4; box-shadow: 0 0 0 2px #142032; }
+@media (max-width: 480px) {
+    .ctGuideRow .ctCoordinates { display: none; }
+    .hardyCTBox .nearby-items-chests label { font-size: 0.9em; }
+    .hardyCTBox .ctGuideRow { gap: 4px; padding: 3px 1px; }
+}
+.hardyCTtextBox:empty { display:none; }
+.hardy_modal { max-height: 90vh; overflow-y: auto; }
+.hardyGameBoxContent { overflow-y: auto; }
+@media (prefers-reduced-motion: reduce) {
+    .items-layer .ct-item[data-ct-highlight], .ct-user[npctype]::before { animation: none !important; }
+}`);
+    }
 
     ////////
 
@@ -2095,5 +2046,20 @@ body.dark-mode .ctRecordLink { color: #4ba3ff; }
             return this.#isEngaged;
         }
     }
-    ///////////////////
+    // Install the observer before the first map request, and wait for DOM access separately.
+    const showFinds = location.href.includes("page=ctitemsFound");
+    if (!showFinds) {
+        createStorage();
+        observeFetch();
+    }
+    function mount() {
+        addStyles();
+        if (showFinds) return createItemsTable();
+        highlighter_css();
+        gamesHelper_css();
+        whenAvailable("#christmastownroot", observeMap);
+        getItemInfoFromSheet();
+    }
+    if (document.readyState === "loading") document.addEventListener("DOMContentLoaded", mount, { once: true });
+    else mount();
 })();
