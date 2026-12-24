@@ -1,7 +1,7 @@
 // ==UserScript==
 // @name         Christmas Town Helper
 // @namespace    hardy.ct.helper
-// @version      3.2.0
+// @version      3.2.1
 // @description  Live directions to Christmas Town finds, combination chest suggestions, prize tracking and minigame helpers.
 // @author       Hardy [2131687] — Changes made by Gyorn
 // @match        https://www.torn.com/christmas_town.php*
@@ -11,11 +11,8 @@
 // @grant        unsafeWindow
 // @grant        GM_getValue
 // @grant        GM_setValue
-// @grant        GM_xmlhttpRequest
 // @updateURL    https://raw.githubusercontent.com/torn-gyorn/ct-helper/main/ct-helper.user.js
 // @downloadURL  https://raw.githubusercontent.com/torn-gyorn/ct-helper/main/ct-helper.user.js
-// @connect      script.google.com
-// @connect      script.googleusercontent.com
 // ==/UserScript==
 (function () {
     'use strict';
@@ -506,21 +503,25 @@
     }
 
     function recordPrizes(prizes, trigger) {
-        const ids = [];
+        const finds = [];
         if (typeof trigger?.message === "string" && trigger.message.includes("You find")) {
             const match = /\/images\/items\/(\d+)\/large\.png/.exec(trigger.item?.image?.url);
-            if (match) ids.push(match[1]);
+            if (match) finds.push([match[1], trigger.item.name]);
         }
         if (Array.isArray(prizes)) {
             for (const prize of prizes) {
-                if (prize?.category === "tornItems" && /^\d+$/.test(prize.type)) ids.push(prize.type);
+                if (prize?.category === "tornItems" && /^\d+$/.test(prize.type)) finds.push([prize.type, prize.name]);
             }
         }
-        if (!ids.length) return;
+        if (!finds.length) return;
         const savedData = getRecordedPrizes();
         if (!savedData) return;
-        for (const id of ids) {
+        for (const [id, name] of finds) {
             savedData.items[id] = (Number(savedData.items[id]) || 0) + 1;
+            if (typeof name === "string" && name.trim()) {
+                savedData.names ??= {};
+                savedData.names[id] = name.trim();
+            }
         }
         setRecordPrizes(savedData);
     }
@@ -1098,18 +1099,15 @@
             }, { signal: garlandEvents.signal });
         }
     }
-    function readItems(key) {
+    function getRecordedPrizes() {
         try {
-            const data = JSON.parse(localStorage.getItem(key) ?? '{"items":{}}');
+            const data = JSON.parse(localStorage.getItem("ctHelperFound") ?? '{"items":{}}');
             if (data?.items && typeof data.items === "object" && !Array.isArray(data.items)) return data;
         } catch {
             // Preserve unreadable finds so the user can recover them.
         }
-        console.warn(`CT Helper: could not read ${key}.`);
+        console.warn("CT Helper: could not read ctHelperFound.");
         return null;
-    }
-    function getRecordedPrizes() {
-        return readItems("ctHelperFound");
     }
     function setRecordPrizes(obj) {
         try {
@@ -1121,44 +1119,6 @@
         }
     }
 
-    function getItemInfoFromSheet() {
-        const apiUrl = 'https://script.google.com/macros/s/AKfycbyRfg1Cx2Jm3IuCWASUu8czKeP3wm5jKsie4T4bxwZHzXTmPbaw4ybPRA/exec?key=getItems';
-        const updateInterval = 14400;
-        const requestTimeout = 20000;
-        const lastUpdate = GM_getValue("last_update_item_metadata", 0);
-        if ((Date.now() / 1000) - lastUpdate > updateInterval || !localStorage.getItem("ctHelperItemInfo")) {
-            GM_xmlhttpRequest({
-                method: 'GET',
-                url: apiUrl,
-                anonymous: true,
-                timeout: requestTimeout,
-                onload: function (response) {
-                    try {
-                        const data = JSON.parse(response.responseText);
-                        if (Array.isArray(data?.items)) {
-                            const items = {};
-                            for (const row of data.items) {
-                                if (!Array.isArray(row)) continue;
-                                const [id, name, value] = row;
-                                if (/^\d+$/.test(id) && typeof name === "string") items[id] = { name, value };
-                            }
-                            if (!Object.keys(items).length) return;
-                            localStorage.setItem('ctHelperItemInfo', JSON.stringify({ items }));
-                            GM_setValue("last_update_item_metadata", (Date.now() / 1000));
-                        }
-                    } catch (error) {
-                        console.error('Error processing API response:', error.message);
-                    }
-                },
-                onerror: function () {
-                    console.error('Request failed. Unable to fetch item data.');
-                },
-                ontimeout: function () {
-                    console.error('Request timed out.');
-                }
-            });
-        }
-    }
     function createItemsTable() {
         whenAvailable(".content-wrapper", wrapper => {
             if (document.querySelector('.hardyCTBox2')) return;
@@ -1214,63 +1174,43 @@
                     return;
                 }
 
-                displayItemTable(entries, readItems("ctHelperItemInfo")?.items ?? {});
+                displayItemTable(entries, savedData.names ?? {});
             }
 
             function showErrorMessage(message) {
                 document.querySelector('.hardyCTtextBox').innerHTML = `<label class="ctHelperError">${message}</label>`;
             }
 
-            function displayItemTable(entries, marketItems) {
-                let count = 0, pricedCount = 0, total = 0;
+            function displayItemTable(entries, names) {
+                let count = 0;
                 const host = container.querySelector(".hardyCTTable");
                 host.innerHTML = `
                 <table id="hardyCTTable-items-Found">
                     <thead>
-                    <tr><th>Image</th><th>Item Name</th><th>Amount</th><th>Price</th><th>Total</th></tr>
+                    <tr><th>Image</th><th>Item</th><th>Amount</th></tr>
                     </thead>
                     <tbody></tbody>
                 </table>`;
                 const table = host.querySelector("table");
                 for (const [id, amount] of entries) {
-                    const item = marketItems[id];
                     const quantity = Number(amount);
-                    const price = Number(String(item?.value ?? "").trim() || NaN);
-                    const known = Number.isFinite(price) && price >= 0;
                     count += quantity;
-                    if (known) {
-                        total += price * quantity;
-                        pricedCount += quantity;
-                    }
                     const row = table.tBodies[0].insertRow();
                     row.insertCell().append(createElement("img", { src: `/images/items/${id}/medium.png`, alt: "" }));
-                    // Names come from an external spreadsheet. Treat them as text.
-                    row.insertCell().textContent = item?.name || `Item #${id}`;
+                    row.insertCell().textContent = names[id] || `Item #${id}`;
                     row.insertCell().textContent = quantity;
-                    row.insertCell().textContent = known ? `$${formatNumber(price)}` : "Unknown";
-                    row.insertCell().textContent = known ? `$${formatNumber(price * quantity)}` : "Unknown";
                 }
                 const sorter = new SourTable(table, [0]);
                 sorter.addCustomParseFunction(1, name => name);
-                for (const column of [3, 4]) {
-                    sorter.addCustomParseFunction(column, text => text === "Unknown" ? -1 : Number(text.replace(/[$,]/g, "")));
-                }
                 sorter.initiate();
-                sorter.sort(4, "desc");
+                sorter.sort(2, "desc");
                 const summary = document.createElement("p");
-                summary.textContent = `Number of items: ${count}. `;
-                if (pricedCount) {
-                    summary.textContent += `Total value: $${formatNumber(total)}. Average: $${formatNumber(Math.round(total / pricedCount))}. `;
-                }
-                if (count > pricedCount) summary.textContent += `Items without prices excluded from values: ${count - pricedCount}.`;
+                summary.textContent = `Number of items: ${count}.`;
                 host.append(summary);
             }
         })
     }
 
-    function formatNumber(num) {
-        return num.toString().replace(/(\d)(?=(\d{3})+(?!\d))/g, '$1,')
-    }
     function addStyles() {
         // General
         GM_addStyle(`.ct-user-wrap .user-map:before { display: none; }
@@ -2303,12 +2243,13 @@ body.dark-mode .ctChest { color:#f4f6fa; }
         observeFetch();
     }
     function mount() {
+        // Discard the obsolete catalog without touching the user's finds.
+        try { localStorage.removeItem("ctHelperItemInfo"); } catch { /* Storage is disabled. */ }
         addStyles();
         if (showFinds) return createItemsTable();
         highlighter_css();
         gamesHelper_css();
         whenAvailable("#christmastownroot", observeMap);
-        getItemInfoFromSheet();
     }
     if (document.readyState === "loading") document.addEventListener("DOMContentLoaded", mount, { once: true });
     else mount();

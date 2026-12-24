@@ -22,7 +22,6 @@ function mockPage({ storage, prefs }) {
         style.textContent = text;
         document.head.append(style);
     };
-    window.GM_xmlhttpRequest = options => { window.sheet = options; };
     window.GM_registerMenuCommand = (_, callback) => { window.showReport = callback; };
     window.clones = 0;
     window.fetch = (input, init) => {
@@ -220,16 +219,16 @@ test('minigame Request bodies, game cleanup and successful chest tracking', asyn
     assert.deepEqual(await page.evaluate(() => JSON.parse(localStorage.ctHelperFound)), { items: { 10: 2 } });
 });
 
-test('partial prices: safe text, numeric sorting and average exclude unknowns', async t => {
+test('finds keep quantities and safe names without the old catalog or price columns', async t => {
     const page = await setup(t, { hash: '#/page=ctitemsFound', storage: {
-        ctHelperFound: JSON.stringify({ items: { 5: 1, 7: 3, 9: 2 } }),
-        ctHelperItemInfo: JSON.stringify({ items: {
-            7: { name: '<b>Test</b>', value: 500 }, 9: { name: 'Pie', value: 50 }
-        } })
+        ctHelperFound: JSON.stringify({ items: { 5: 1, 7: 3, 9: 2 }, names: { 7: '<b>Test</b>', 9: 'Pie' } }),
+        ctHelperItemInfo: JSON.stringify({ items: { 5: { name: 'Old cached name', value: 500 } } })
     } });
+    assert.equal(await page.evaluate(() => localStorage.getItem('ctHelperItemInfo')), null);
+    assert.deepEqual(await page.locator('thead th').allTextContents(), ['Image', 'Item', 'Amount']);
     assert.deepEqual(await page.locator('tbody td:nth-child(2)').allTextContents(), ['<b>Test</b>', 'Pie', 'Item #5']);
     assert.equal(await page.locator('tbody b').count(), 0);
-    assert.match(await page.innerText('.hardyCTTable p'), /6.*\$1,600.*\$320.*1/);
+    assert.equal(await page.innerText('.hardyCTTable p'), 'Number of items: 6.');
     await page.click('th:nth-child(3)');
     assert.deepEqual(await page.locator('tbody td:nth-child(3)').allTextContents(), ['1', '2', '3']);
     await page.click('#hardyctHelperdelete');
@@ -240,9 +239,22 @@ test('partial prices: safe text, numeric sorting and average exclude unknowns', 
     assert.deepEqual(await page.evaluate(() => JSON.parse(localStorage.ctHelperFound)), { items: {} });
 });
 
-test('finds remain visible without a price cache', async t => {
+test('older finds remain visible by ID without a name', async t => {
     const page = await setup(t, { hash: '#/page=ctitemsFound', storage: { ctHelperFound: '{"items":{"17":2}}' } });
-    assert.match(await page.innerText('.hardyCTTable'), /Item #17.*Unknown/);
+    assert.match(await page.innerText('.hardyCTTable'), /Item #17\s+2/);
+});
+
+test('finds use names supplied by Torn without cross-origin request privileges', async t => {
+    assert.doesNotMatch(source, /GM_xmlhttpRequest|@connect|script\.google/);
+    const page = await setup(t);
+    await page.evaluate(() => send('move', { mapData: {
+        trigger: { message: 'You find an item', item: { name: 'Pie', image: { url: '/images/items/7/large.png' } } },
+        cellEvent: { prizes: [{ category: 'tornItems', type: 9, name: 'Mittens' }] }
+    } }));
+    await page.waitForFunction(() => localStorage.ctHelperFound);
+    assert.deepEqual(await page.evaluate(() => JSON.parse(localStorage.ctHelperFound)), {
+        items: { 7: 1, 9: 1 }, names: { 7: 'Pie', 9: 'Mittens' }
+    });
 });
 
 test('damaged finds are preserved and unrelated map updates still render', async t => {
