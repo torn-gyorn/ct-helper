@@ -362,6 +362,46 @@ test('quest tiles persist by map across resets and new tabs without treating old
     await fresh.close();
 });
 
+test('Rickmas loads known blue pins, scans offscreen objects, and remembers discoveries separately from visits', async t => {
+    const page = await setup(t);
+    await page.evaluate(async () => {
+        document.querySelector('#christmastownroot').innerHTML = '<div class="appCTContainer"><div class="ct-wrap"></div></div>';
+        window.rickmas = '61e05a61dfbf5c4f5d177792';
+        localStorage.setItem(`ctHelperQuests:${rickmas}`, JSON.stringify({ report: '2/5', spots: [
+            { x: 213, y: -421, label: 'My emitter', checked: true, manual: true },
+            { x: 1, y: 0, label: 'Story trigger', checked: false }
+        ] }));
+        window.pin = (x, y) => ({ category: 'Gates', type: 13, position: { x, y } });
+        window.enter = (id, objects = []) => send('initMap', { mapData: { map: { id }, position: { x: 0, y: 0 }, objects } });
+        await enter(rickmas, [pin(20, 45), pin(20, 45), pin(212, -441), null, pin('10', 1),
+            { ...pin(2, 3), category: 'Decorations' }, { ...pin(5, 6), type: 12 }]);
+    });
+    await page.click('.ctTrail summary');
+    await page.waitForSelector('[data-spot="20,44"]');
+    assert.equal(await page.innerText('.ctBluePins'), 'Blue pins (4)');
+    assert.equal(await page.innerText('.ctTrailStats'), '1 visited · 0 event tiles');
+    assert.equal(await page.innerText('.ctQuestReport'), 'Last report from Torn: 2/5');
+    assert.equal(await page.innerText('[data-spot="213,-421"] .ctPinSpot'), 'My emitter · 213, -421');
+    assert.ok(await page.isChecked('[data-spot="213,-421"] input'));
+    await page.click('.ctBluePins');
+    assert.equal(await page.locator('.ctQuestRows [data-spot]').count(), 4);
+    assert.equal(await page.locator('[data-spot="1,0"]').count(), 0);
+    await page.evaluate(() => send('move', { mapData: { position: { x: 1, y: 0 }, objects: { a: pin(30, -50) } } }));
+    await page.waitForSelector('[data-spot="30,-51"]');
+    assert.equal(await page.innerText('.ctBluePins'), 'Blue pins (5)');
+    await page.click('[data-spot="30,-51"] .ctPinSpot');
+    assert.equal(await page.innerText('.ctQuestRoute'), 'Straight line · 30, -51');
+    await page.click('[data-spot="212,-442"] .ctForgetSpot');
+    await page.evaluate(() => enter('another', [pin(30, -50)]));
+    await page.waitForSelector('.ctBluePins', { state: 'hidden' });
+    assert.equal(await page.locator('.ctPinSpot').count(), 0);
+    await page.evaluate(() => enter(rickmas));
+    await page.waitForSelector('[data-spot="30,-51"]');
+    assert.equal(await page.innerText('.ctBluePins'), 'Blue pins (4)');
+    assert.equal(await page.locator('[data-spot="212,-442"]').count(), 0);
+    assert.equal(await page.evaluate(() => clones), 4);
+});
+
 test('Rickmas distinguishes visible pins, silent story tiles and the reported component count', async t => {
     const page = await setup(t);
     await page.route('**/library/Gates/13.png', route => route.fulfill({ contentType: 'image/svg+xml',
@@ -369,14 +409,14 @@ test('Rickmas distinguishes visible pins, silent story tiles and the reported co
     await page.evaluate(async () => {
         document.querySelector('#christmastownroot').innerHTML = `<div class="appCTContainer"><div class="ct-wrap">
             <div class="map-overview"><div class="objects-layer"><div class="ct-object"
-                style="left:6390px;top:12600px;width:26px;height:31px"><img src="/library/Gates/13.png"></div></div></div>
+                style="left:6420px;top:12600px;width:26px;height:31px"><img src="/library/Gates/13.png"></div></div></div>
             </div></div>`;
         await document.querySelector('.ct-object img').decode();
         window.step = (y, message) => send('move', { mapData: { position: { x: 213, y }, trigger: { type: 'setVariable', message } } });
         await send('initMap', { mapData: { map: { id: '61e05a61dfbf5c4f5d177792' }, position: { x: 213, y: -424 }, currentBlocking: { top: false } } });
     });
     await page.click('.ctTrail summary');
-    await page.waitForSelector('[data-spot="213,-421"]');
+    await page.waitForSelector('[data-spot="214,-421"]');
     assert.match(await page.innerText('.ctQuestRows'), /Below blue pin\?/);
     assert.equal(await page.innerText('.ctTrailStats'), '1 visited · 0 event tiles');
     await page.click('[data-spot="213,-421"] button:first-of-type');
@@ -386,12 +426,13 @@ test('Rickmas distinguishes visible pins, silent story tiles and the reported co
         await step(-422, 'You walk north.');
         await step(-421, "You've obtained the Zeta Ray Emitter!\n\nZeta Ray Emitter: A portable, high-powered projector of zeta radiation used to cut through the fabric of space-time.\n\nYou have found 2 / 5 components.");
     });
-    await page.waitForFunction(() => document.querySelector('.ctQuestCount').textContent === '1/3 checked locally');
+    await page.waitForFunction(() => document.querySelector('.ctQuestCount').textContent === '1/6 checked locally');
+    assert.equal(await page.innerText('.ctBluePins'), 'Blue pins (4)');
     assert.equal(await page.innerText('.ctQuestReport'), 'Last report from Torn: 2/5');
     assert.equal(await page.innerText('[data-spot="213,-421"] button:first-of-type'), 'Zeta Ray Emitter · 213, -421');
     await page.click('.ctClearChecks');
     assert.equal(await page.innerText('.ctQuestReport'), '');
-    assert.equal(await page.innerText('.ctQuestCount'), '0/3 checked locally');
+    assert.equal(await page.innerText('.ctQuestCount'), '0/6 checked locally');
     assert.equal(await page.evaluate(() => clones), 4);
 });
 

@@ -35,7 +35,13 @@ Open **Trail map** to see the pink quest markers. The helper saves locations sep
 - **Explore** points the yellow arrow along a shortest known open path to an unvisited tile. It updates as you walk. Unvisited tiles may contain nothing. The helper doesn't move your character.
 - Select a saved location to get directions. **Partial route** follows known paths toward the closest open exit to unexplored tiles near your goal. **Straight line** shows a bearing when no closer route is known. Select the same location again to stop. Selecting nearby loot also stops quest directions.
 - **Save here** records your current tile with an optional label. Use the checkboxes to correct the list, **×** to forget a location, or **Clear checks** to start another run with the same locations. None of these actions change Torn's progress.
-- **Story trigger** marks a tile where Torn reported a story change without a clear pickup message. On Rickmas Torn, **Below blue pin?** marks a possible interaction one tile south of a visible blue pin. These clues start unchecked. The helper cannot see every hidden event in advance.
+- **Story trigger** marks a tile where Torn reported a story change without a clear pickup message.
+
+### Rickmas Torn blue pins
+
+Select **Blue pins** to filter the checklist and **Fit map** to see all known locations. Blue circles mark the pins themselves. The checklist and directions use the tile one square south of each pin, where a component interaction may occur. Pin counts include clues and do not measure quest progress.
+
+The helper starts with three observed pins at `(193, -459)`, `(212, -441)` and `(213, -420)`. It scans all scenery objects Torn sends on load and during movement, including offscreen objects, and saves additional pins for future runs. Torn sends only part of the map at a time, so an unexplored area may contain more pins. No extra requests are made.
 
 ## Hangman
 

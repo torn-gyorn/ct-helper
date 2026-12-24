@@ -1,7 +1,7 @@
 // ==UserScript==
 // @name         Christmas Town Helper
 // @namespace    hardy.ct.helper
-// @version      3.9.0
+// @version      3.9.1
 // @description  Live directions to Christmas Town finds, combination chest suggestions, prize tracking and minigame helpers.
 // @author       Hardy [2131687] — Changes made by Gyorn
 // @match        https://www.torn.com/christmas_town.php*
@@ -29,7 +29,12 @@
     let questSpots = new Map();
     let questReport = "";
     let latestQuestReport = 0;
+    const rickmasId = "61e05a61dfbf5c4f5d177792";
+    // Actual pin positions observed in Rickmas scenery. The likely interaction
+    // tiles are one square south. Neither implies the player has been there.
+    const knownPins = [{ x: 193, y: -459 }, { x: 212, y: -441 }, { x: 213, y: -420 }];
     const seenPins = new Set();
+    let pinsOnly = false;
     let questTarget, questRoute, questSaveFailed = false;
     let teleports = [];
     const maps = new Map();
@@ -594,6 +599,7 @@
                 questSpots = new Map();
                 questReport = "";
                 seenPins.clear();
+                pinsOnly = false;
                 questTarget = null;
                 questRoute = null;
                 questSaveFailed = false;
@@ -789,6 +795,7 @@
         if (!trailMapId) return;
         try {
             const record = { report: questReport, spots: [...questSpots.values()] };
+            if (trailMapId === rickmasId) record.seededPins = knownPins.length;
             localStorage.setItem(`ctHelperQuests:${trailMapId}`, JSON.stringify(record));
             questSaveFailed = false;
         } catch { questSaveFailed = true; }
@@ -798,6 +805,7 @@
         // A move may have arrived before initMap identified the map.
         const pending = questSpots;
         questSpots = new Map();
+        let changed = pending.size > 0;
         try {
             const raw = localStorage.getItem(`ctHelperQuests:${trailMapId}`);
             const saved = JSON.parse(raw ?? '{"spots":[]}');
@@ -805,6 +813,7 @@
             if (!questReport && typeof saved.report === "string") questReport = saved.report;
             for (const spot of saved.spots) {
                 if (!validPosition(spot) || typeof spot.label !== "string") continue;
+                if (trailMapId === rickmasId && spot.label === "Below blue pin?") spot.bluePin = true;
                 questSpots.set(`${spot.x},${spot.y}`, spot);
             }
             // Import story triggers from the current tab on first upgrade.
@@ -812,15 +821,47 @@
                 for (const [key, { x, y, event }] of trail) {
                     if (event === "setVariable") questSpots.set(key, { x, y, label: "Story trigger", checked: false });
                 }
-                if (questSpots.size) saveQuestSpots();
+                if (questSpots.size) changed = true;
+            }
+            // Import each built-in location once, so a forgotten suggestion
+            // stays off the list until Torn actually shows that pin again.
+            if (trailMapId === rickmasId) {
+                for (const pin of knownPins.slice(saved.seededPins || 0)) {
+                    rememberPin(pin);
+                    changed = true;
+                }
             }
         } catch { questSaveFailed = true; }
         for (const [key, spot] of pending) {
             const prior = questSpots.get(key);
+            if (prior?.bluePin) spot.bluePin = true;
             if (!prior || spot.manual || (spot.checked && !prior.manual)) questSpots.set(key, spot);
             else if (spot.checked) prior.checked = true;
         }
-        if (pending.size) saveQuestSpots();
+        if (changed) saveQuestSpots();
+    }
+
+    function rememberPin(position) {
+        if (!validPosition(position)) return false;
+        const x = position.x, y = position.y - 1;
+        const key = `${x},${y}`;
+        if (seenPins.has(key)) return false;
+        seenPins.add(key);
+        const spot = questSpots.get(key) ?? { x, y, checked: false };
+        if (spot.bluePin) return false;
+        if (!spot.label || (!spot.manual && spot.label === "Story trigger")) spot.label = "Below blue pin?";
+        spot.bluePin = true;
+        questSpots.set(key, spot);
+        return true;
+    }
+
+    function scanPins(objects) {
+        if (trailMapId !== rickmasId || !objects) return;
+        let changed = false;
+        for (const obj of Object.values(objects)) {
+            if (obj?.category === "Gates" && Number(obj.type) === 13 && rememberPin(obj.position)) changed = true;
+        }
+        if (changed) saveQuestSpots();
     }
 
     function saveQuestSpot({ x, y }, label, manual = false, checked = true) {
@@ -828,6 +869,7 @@
         const prior = questSpots.get(key);
         if (prior && !checked) return;
         const spot = { x, y, label: label.slice(0, 120), manual, checked };
+        if (prior?.bluePin) spot.bluePin = true;
         if (!manual && prior?.manual) {
             spot.label = prior.label;
             spot.manual = true;
@@ -879,6 +921,9 @@
                 for (const step of map.steps) markTile(step?.position);
             }
         }
+        // Torn may send objects outside the current viewport. Inspect the whole
+        // batch before React renders or discards any sprites.
+        scanPins(map.objects);
         const { cellEvent, trigger } = map;
         if (validPosition(map.position)) {
             const message = collectionMessage(cellEvent) ?? collectionMessage(trigger);
@@ -983,14 +1028,8 @@
             if (!img.complete) return; // The capturing load listener retries.
             // Rickmas uses a visible blue pin one square north of some
             // component encounters. Treat this as a clue, never as a visit.
-            if (trailMapId === "61e05a61dfbf5c4f5d177792" && img.naturalWidth &&
-                /\/library\/Gates\/13\.png(?:[?#]|$)/.test(img.src) && Number.isInteger(col) && Number.isInteger(row)) {
-                const key = `${col},${-row - 1}`;
-                if (!seenPins.has(key)) {
-                    seenPins.add(key);
-                    saveQuestSpot({ x: col, y: -row - 1 }, "Below blue pin?", false, false);
-                }
-            }
+            if (trailMapId === rickmasId && img.naturalWidth && /\/library\/Gates\/13\.png(?:[?#]|$)/.test(img.src) &&
+                rememberPin({ x: col, y: -row })) saveQuestSpots();
             if (img.naturalWidth) sprites.push({ img, dx, dy, w, h, upper: node.classList.contains("top-level") });
         }
         // Composite whole sprites in paint order, including those spanning the
@@ -1096,6 +1135,11 @@
             questTarget = questTarget === "search" ? null : "search";
             renderMap();
         };
+        box.querySelector(".ctBluePins").onclick = () => {
+            pinsOnly = !pinsOnly;
+            box.querySelector(".ctQuestRows").scrollTop = 0;
+            renderQuests(panel);
+        };
         box.querySelector(".ctQuestRows").onclick = e => {
             const key = e.target.closest("[data-spot]")?.dataset.spot;
             if (!questSpots.has(key)) return;
@@ -1125,24 +1169,33 @@
             const mode = steps == null ? "Straight line" : steps === 0 ? "Arrived" : `Next: ${directionText(questRoute)}`;
             info.textContent = `${mode} · ${goal.x}, ${goal.y}` + (questRoute.partial ? " · Partial route" : "");
         } else info.textContent = questTarget ? "No known open path to an unvisited tile." : "";
-        const checks = [...questSpots.values()].filter(spot => spot.checked).length;
+        const spots = [...questSpots.values()];
+        const checks = spots.filter(spot => spot.checked).length;
+        const pins = spots.filter(spot => spot.bluePin).length;
+        const filter = box.querySelector(".ctBluePins");
+        if (!pins) pinsOnly = false;
+        filter.hidden = !pins;
+        filter.textContent = `Blue pins (${pins})`;
+        filter.setAttribute("aria-pressed", String(pinsOnly));
         box.querySelector(".ctQuestCount").textContent = `${checks}/${questSpots.size} checked locally` +
             (questSaveFailed || !trailMapId ? " · Not saved" : "");
         box.querySelector(".ctQuestReport").textContent = questReport ? `Last report from Torn: ${questReport}` : "";
         box.querySelector(".ctClearChecks").disabled = !checks && !questReport;
         // Only rebuild when the checklist changes, keeping focus while walking.
-        const version = JSON.stringify([questTarget, ...questSpots.values()]);
+        const version = JSON.stringify([questTarget, pinsOnly, ...spots]);
         if (rows.questVersion === version) return;
         rows.questVersion = version;
         const scroll = rows.scrollTop;
         rows.replaceChildren();
-        const priority = ([, spot]) => spot.label === "Story trigger" && !spot.manual ? 1 : 0;
-        for (const [key, { label, x, y, checked }] of [...questSpots].sort((a, b) => priority(a) - priority(b))) {
+        const priority = ([, spot]) => spot.bluePin ? -1 : spot.label === "Story trigger" && !spot.manual ? 1 : 0;
+        for (const [key, { label, x, y, checked, bluePin }] of [...questSpots].sort((a, b) => priority(a) - priority(b))) {
+            if (pinsOnly && !bluePin) continue;
             const row = createElement("div", { "data-spot": key });
             const check = createElement("input", { type: "checkbox", "aria-label": `Checked at ${x}, ${y}` });
             check.checked = checked;
             const pin = createElement("button", { type: "button", "aria-pressed": String(questTarget === key),
-                title: "Toggle directions to this tile" });
+                title: bluePin ? `Blue pin at ${x}, ${y + 1} · Toggle directions to the tile below` : "Toggle directions to this tile" });
+            pin.classList.toggle("ctPinSpot", !!bluePin);
             pin.textContent = `${label} · ${x}, ${y}`;
             const forget = createElement("button", { type: "button", class: "ctForgetSpot", "aria-label": `Forget ${x}, ${y}` });
             forget.textContent = "×";
@@ -1176,6 +1229,7 @@
                         </div>
                         <div class="ctQuestTools">
                             <button type="button" class="ctExplore" title="Guide me to the nearest unvisited tile">Explore</button>
+                            <button type="button" class="ctBluePins" title="Show only known blue-pin locations" hidden></button>
                             <button type="button" class="ctClearChecks" title="Clear local checks and keep locations">Clear checks</button>
                         </div>
                         <div class="ctQuestRoute"></div>
@@ -1295,11 +1349,11 @@
             maxX = Math.max(maxX, from.x, to.x);
             maxY = Math.max(maxY, from.y, to.y);
         }
-        for (const { x, y } of questSpots.values()) {
+        for (const { x, y, bluePin } of questSpots.values()) {
             minX = Math.min(minX, x);
             minY = Math.min(minY, y);
             maxX = Math.max(maxX, x);
-            maxY = Math.max(maxY, y);
+            maxY = Math.max(maxY, bluePin ? y + 1 : y);
         }
         return { minX, maxX, minY, maxY, marked, x: (minX + maxX) / 2, y: (minY + maxY) / 2,
             cols: maxX - minX + 1, rows: maxY - minY + 1 };
@@ -1463,6 +1517,16 @@
         for (const spot of questSpots.values()) {
             draw(spot, Math.max(10, scale - 2), "#ff83cb");
             if (spot.checked) draw(spot, Math.max(5, scale * .65), "#142334");
+        }
+        for (const { x, y, bluePin } of questSpots.values()) {
+            if (!bluePin) continue;
+            ctx.beginPath();
+            ctx.arc(originX + x * scale, originY - (y + 1) * scale, Math.max(4, scale * .29), 0, Math.PI * 2);
+            ctx.fillStyle = "#60d2fd";
+            ctx.fill();
+            ctx.lineWidth = 1.5;
+            ctx.strokeStyle = "#fff";
+            ctx.stroke();
         }
         if (questRoute && canvas.isConnected) draw(questRoute.goal, Math.max(8, scale * .55), "#ffe245");
         const playerSize = Math.max(8, scale * 0.55);
@@ -1764,7 +1828,8 @@
                 const { map, position } = renderedProps(".ct-wrap") || {};
                 if (map?.id && position) {
                     playerPosition ??= position;
-                    trackTrail({ map, position: playerPosition }, "initMap");
+                    const objects = renderedProps(".objects-layer")?.objects;
+                    trackTrail({ map, position: playerPosition, objects }, "initMap");
                     scheduleTerrain();
                 }
             }
@@ -2227,6 +2292,7 @@
 .ctQuestRows > div { display:flex; align-items:center; gap:4px; margin-top:4px; }
 .ctQuestRows button:first-of-type { flex:1; text-align:left; overflow-wrap:anywhere; font-weight:normal; }
 .ctQuestRows input { cursor:pointer; accent-color:#ff83cb; }
+.ctPinSpot::before { content:""; display:inline-block; width:8px; height:8px; border-radius:50%; background:#60d2fd; border:1px solid white; margin-right:5px; }
 .ctTeleports { margin-top:8px; font-size:12px; color:#cbdcea; }
 .ctLinks { overflow:auto; max-height:100px; margin-top:3px; }
 .ctLinks button { display:flex; align-items:center; gap:7px; text-align:left; width:100%; padding:4px; cursor:pointer; border:1px solid transparent; border-radius:5px; background:#0a1725; color:white; font:12px/16px monospace; }
