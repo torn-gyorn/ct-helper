@@ -954,6 +954,35 @@ test('Word Fixer solves the eight recorded boards in 24 manual drags, with no ex
     await page.waitForSelector('.ctHelperGameBox', { state: 'detached' });
 });
 
+test('Word Fixer keeps the cyan DROP arrow on the fixed slot while letters slide', async t => {
+    const page = await setupWordFixer(t);
+    await page.addStyleTag({ content: `
+        .game-board___test { position: relative; height: 120px; }
+        .game-board___test ul { display: flex; position: absolute; top: 50px; margin: 0; padding: 0; }
+        .game-board___test li { list-style: none; width: 36px; height: 36px; margin: 0 4px; background: white; }
+    ` });
+    await page.evaluate(async () => { showLetters('RTNCECRAKU'); await round('rtncecraku'); });
+    const slot = page.locator('[data-ct-fix="slot"]');
+    const drop = page.locator('[data-ct-fix="drop"]');
+    const color = node => node.evaluate(n => getComputedStyle(n).backgroundColor);
+    await slot.waitFor();
+    const before = await slot.boundingBox();
+    assert.deepEqual(await drop.boundingBox(), before);
+    assert.equal(await color(drop), 'rgb(69, 227, 255)');
+    await page.evaluate(() => {
+        row.querySelector('[data-ct-fix="pick"]').setAttribute('aria-pressed', 'true');
+        row.querySelector('[data-ct-fix="drop"]').style.transform = 'translateX(-44px)';
+    });
+    assert.notDeepEqual(await drop.boundingBox(), before);
+    assert.deepEqual(await slot.boundingBox(), before);
+    assert.equal(await color(drop), 'rgb(255, 255, 255)');
+    assert.equal(await color(slot), 'rgb(69, 227, 255)');
+    assert.deepEqual(await slot.evaluate(n => {
+        const style = getComputedStyle(n, '::after');
+        return [style.content, style.pointerEvents, style.position];
+    }), ['"DROP"', 'none', 'absolute']);
+});
+
 test('Word Fixer follows off-plan drops and remounts, and only focuses a tile on request', async t => {
     const page = await setupWordFixer(t);
     await page.setViewportSize({ width: 360, height: 760 });

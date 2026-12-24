@@ -1,7 +1,7 @@
 // ==UserScript==
 // @name         Christmas Town Helper
 // @namespace    hardy.ct.helper
-// @version      3.10.0
+// @version      3.10.1
 // @description  Live directions to Christmas Town finds, combination chest suggestions, prize tracking and minigame helpers.
 // @author       Hardy [2131687] — Changes made by Gyorn
 // @match        https://www.torn.com/christmas_town.php*
@@ -2365,10 +2365,18 @@
 .ctFixPanel:has(.ctFixPick)::after { content:"F to focus"; margin-left:auto; font-size:12px; opacity:.85; }
 @media (max-width:540px), (pointer:coarse) { .ctFixPanel:has(.ctFixPick)::after { display:none; } }
 .ctFixPick { background:#ffda62; }
-.ctFixDrop { background:#7ce1fa; }
+.ctFixDrop { background:#45e3ff; }
 .ct-wrap li[data-ct-fix="pick"] { background:#ffda62 !important; color:#142334 !important; text-shadow:none !important; box-shadow:inset 0 0 0 2px #fff1b8; }
-.ct-wrap ul:not(:has([aria-pressed=true])) > li[data-ct-fix="drop"] { box-shadow:inset 0 0 0 4px #7ce1fa !important; }
-.ct-wrap li[data-ct-fix="slot"] { outline:3px solid #7ce1fa; outline-offset:1px; }
+.ct-wrap ul:not(:has([aria-pressed=true])) > li[data-ct-fix="drop"],
+.ct-wrap li[data-ct-fix="slot"] { background:#45e3ff !important; color:#09273b !important; border-color:#09273b !important; text-shadow:none !important; }
+/* Keep the pointer on the fixed slot when the draggable letters slide away. */
+.ct-wrap li[data-ct-fix="slot"] { position:relative; box-shadow:0 0 0 2px #09273b, 0 0 0 4px #45e3ff; }
+.ct-wrap li[data-ct-fix="slot"]::after {
+    content:"DROP"; position:absolute; z-index:2; pointer-events:none; left:50%; bottom:calc(100% + 5px);
+    transform:translateX(-50%); width:48px; padding-bottom:11px; background:#09273b; color:#45e3ff;
+    font:bold 13px/23px sans-serif; text-align:center; letter-spacing:.4px; border-radius:5px 5px 0 0;
+    clip-path:polygon(0 0,100% 0,100% 23px,72% 23px,50% 100%,28% 23px,0 23px);
+}
 .ctHangman { font:13px/1.5 sans-serif; color:#172431; }
 .ctHangmanSummary { display:flex; flex-wrap:wrap; align-items:center; gap:4px 14px; }
 .ctHangmanSummary label { display:inline-flex; align-items:center; gap:4px; cursor:pointer; }
