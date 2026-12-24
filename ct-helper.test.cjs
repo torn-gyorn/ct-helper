@@ -162,7 +162,7 @@ test('late map response still records a prize without restoring stale items', as
     ]);
     assert.match(await page.textContent('.ctHelperSpawnRate'), /12%/);
     await page.click('.ctTrail summary');
-    await page.waitForFunction(() => document.querySelector('.ctTrailStats').textContent === '2 visited · 1 event tile');
+    await page.waitForFunction(() => document.querySelector('.ctTrailStats').textContent === '2 visited · 0 event tiles');
 });
 
 test('map arrow tracks movement, pins a chest, marks arrival and falls back to the nearest find', async t => {
@@ -248,6 +248,53 @@ test('trail uses reported steps and events, ignores walking and resets on map ch
     await stats('5 visited · 2 event tiles');
 });
 
+test('gift and chest markers are ignored in old trails and live finds, leaving landmarks and counts intact', async t => {
+    const page = await setup(t);
+    await page.evaluate(async () => {
+        const old = ['Item', 'Prize', 'gameCombinationChest', 'Gift', 'gate'].map((event, x) => ({ x, y: 0, event }));
+        sessionStorage.setItem('ctHelperTrail:town', JSON.stringify(old));
+        document.querySelector('#christmastownroot').innerHTML = '<div class="appCTContainer"></div>';
+        await send('initMap', { mapData: { map: { id: 'town' }, position: { x: 0, y: 0 } } });
+        await send('move', { mapData: { position: { x: 4, y: 0 }, trigger: {
+            type: 'Item', message: 'You find a gift', item: { image: { url: '/images/items/57/large.png' } }
+        } } });
+        await send('move', { mapData: { position: { x: 5, y: 0 }, trigger: { type: 'mysteryGift' } } });
+        await send('move', { mapData: { position: { x: 6, y: 0 }, cellEvent: {
+            type: 'goldChest', prizes: [{ category: 'tornItems', type: 57 }]
+        } } });
+    });
+    await page.click('.ctTrail summary');
+    await page.waitForFunction(() => document.querySelector('.ctTrailStats').textContent === '7 visited · 1 event tile');
+    assert.deepEqual(await page.locator('.ctTrailEvents p').allTextContents(), ['gate · 4, 0']);
+    assert.equal(await page.evaluate(() => JSON.parse(localStorage.ctHelperFound).items[57]), 2);
+});
+
+test('compact bonuses recover from a late install and defer to fresh inventory', async t => {
+    const page = await setup(t);
+    await page.setViewportSize({ width: 360, height: 740 });
+    await page.evaluate(() => {
+        document.querySelector('#christmastownroot').innerHTML = `<div class="appCTContainer">
+            <div class="ct-wrap"><div class="items-container"></div></div></div>`;
+        const inventory = ['itemSpawn', 'speed'].map((modifierType, i) => ({
+            category: 'ornaments', modifierType, modifier: i ? 10 : 60
+        }));
+        document.querySelector('.items-container').__reactFiber$test = { return: { memoizedProps: { inventory } } };
+        document.querySelector('.ct-wrap').__reactFiber$test = { return: { memoizedProps: {
+            map: { id: 'late' }, position: { x: 44, y: -90 }
+        } } };
+    });
+    await page.waitForSelector('.ctBonuses');
+    assert.deepEqual(await page.locator('.ctBonuses span').allTextContents(), ['Spawn +60%', 'Speed +10%']);
+    const toggle = await page.locator('.ctTrail summary').boundingBox();
+    const spawn = await page.locator('.ctHelperSpawnRate').boundingBox();
+    const speed = await page.locator('.ctHelperSpeedRate').boundingBox();
+    assert.ok(toggle.x + toggle.width <= spawn.x);
+    assert.equal(spawn.y, speed.y);
+    await page.evaluate(() => send('initMap', { mapData: { inventory: [] } }));
+    await page.waitForFunction(() => document.querySelector('.ctHelperSpeedRate').textContent === 'Speed +0%');
+    assert.deepEqual(await page.evaluate(() => JSON.parse(sessionStorage['ctHelperTrail:late'])), [{ x: 44, y: -90, event: '' }]);
+});
+
 test('trail stays beside the game when possible and follows movement without covering narrow screens', async t => {
     const page = await setup(t);
     await page.setViewportSize({ width: 1500, height: 800 });
@@ -293,6 +340,90 @@ test('trail stays beside the game when possible and follows movement without cov
     await toggle.click();
     assert.equal(await panel.isVisible(), false);
     assert.equal(await page.evaluate(() => clones), 3);
+});
+
+test('minimap stitches loaded scenery across chunk boundaries without inventing visits or events', async t => {
+    const page = await setup(t);
+    await page.evaluate(async () => {
+        document.querySelector('#christmastownroot').innerHTML = `<div class="appCTContainer"><div class="map-overview">
+            <div class="world"><div class="negative-coordinates" style="top:15000px">
+                <div class="objects-layer"></div><div class="users-layer"></div>
+            </div></div></div></div>`;
+        window.layer = document.querySelector('.objects-layer');
+        window.pan = x => document.querySelector('.world').style.transform = `translate(${(5-x)*30}px,-14850px)`;
+        window.sprite = (left, top, size, color, upper = false, parent = layer) => {
+            const node = document.createElement('div');
+            node.className = upper ? 'ct-object top-level' : 'ct-object';
+            node.style.cssText = `left:${left*30}px;top:${top*30}px;width:${size*30}px;height:${size*30}px`;
+            const img = new Image();
+            node.append(img);
+            parent.append(node);
+            img.src = 'data:image/svg+xml,' + encodeURIComponent(
+                `<svg xmlns="http://www.w3.org/2000/svg" width="30" height="30"><rect width="30" height="30" fill="${color}"/></svg>`);
+            return img.decode();
+        };
+        pan(0);
+        await Promise.all([
+            sprite(-6, -6, 2, '#ff0000', true), // only one corner is visible
+            sprite(-5, -5, 11, '#008000'),
+            sprite(4, 4, 2, '#ffff00', true),
+            sprite(4, 4, 2, '#ff00ff', true, document.querySelector('.users-layer'))
+        ]);
+        await send('initMap', { mapData: { map: { id: 'one' }, position: { x: 0, y: 0 } } });
+    });
+    await page.click('.ctTrail summary');
+    const colorAt = (x, y, rgb) => page.waitForFunction(([x, y, rgb]) => {
+        const ctx = document.querySelector('.ctTrail canvas').getContext('2d');
+        return [...ctx.getImageData(x, y, 1, 1).data].slice(0, 3).join() === rgb;
+    }, [x, y, rgb]);
+    await colorAt(118, 28, '255,0,0');
+    await colorAt(362, 272, '255,255,0');
+    await colorAt(240, 28, '0,128,0');
+    assert.equal(await page.innerText('.ctTrailStats'), '1 visited · 0 event tiles');
+    await page.click('.ctTrail summary');
+    await page.evaluate(async () => {
+        layer.replaceChildren();
+        await sprite(-1, -5, 11, '#0000ff');
+        await send('move', { mapData: { position: { x: 4, y: 0 }, trigger: { type: 'gate' } } });
+        pan(4);
+    });
+    await page.click('.ctTrail summary');
+    // The original west edge is retained, and the new east edge and overlap are blue.
+    await colorAt(69, 28, '255,0,0');
+    await colorAt(240, 28, '0,0,255');
+    await colorAt(411, 272, '0,0,255');
+    assert.equal(await page.innerText('.ctTrailStats'), '2 visited · 1 event tile');
+    await page.evaluate(() => sprite(8, 4, 2, '#00ffff', true));
+    await colorAt(411, 272, '0,255,255');
+    await page.getByLabel('Follow me').check();
+    await colorAt(362, 272, '0,255,255');
+    await page.evaluate(async () => {
+        layer.replaceChildren();
+        pan(0);
+        await sprite(-5, -5, 11, '#800080');
+        await send('initMap', { mapData: { map: { id: 'two' }, position: { x: 0, y: 0 } } });
+    });
+    await page.getByLabel('Follow me').uncheck();
+    await colorAt(118, 28, '128,0,128');
+    assert.equal(await page.innerText('.ctTrailStats'), '1 visited · 0 event tiles');
+    await page.evaluate(async () => {
+        layer.replaceChildren();
+        pan(4);
+        await sprite(-1, -5, 11, '#0000ff');
+        await send('initMap', { mapData: { map: { id: 'one' }, position: { x: 4, y: 0 } } });
+    });
+    await colorAt(69, 28, '255,0,0');
+    await colorAt(411, 272, '0,0,255');
+    assert.equal(await page.innerText('.ctTrailStats'), '2 visited · 1 event tile');
+    assert.equal(await page.evaluate(() => clones), 4);
+    await page.reload();
+    await page.evaluate(() => {
+        document.querySelector('#christmastownroot').innerHTML = '<div class="appCTContainer"></div>';
+        return send('initMap', { mapData: { map: { id: 'one' }, position: { x: 4, y: 0 } } });
+    });
+    await page.click('.ctTrail summary');
+    await colorAt(69, 28, '255,0,0');
+    await colorAt(411, 272, '0,0,255');
 });
 
 test('trail survives a tab reload and handles a corrupted map entry', async t => {

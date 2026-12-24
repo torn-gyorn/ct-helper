@@ -1,7 +1,7 @@
 // ==UserScript==
 // @name         Christmas Town Helper
 // @namespace    hardy.ct.helper
-// @version      3.4.0
+// @version      3.5.0
 // @description  Live directions to Christmas Town finds, combination chest suggestions, prize tracking and minigame helpers.
 // @author       Hardy [2131687] — Changes made by Gyorn
 // @match        https://www.torn.com/christmas_town.php*
@@ -26,6 +26,9 @@
     let latestMap = 0;
     let latestInventory = 0;
     const trail = new Map();
+    const maps = new Map();
+    let terrain = new Map();
+    let terrainBounds, terrainPending;
     let trailMapId;
     let trailStart = 0;
     let saved;
@@ -490,6 +493,9 @@
                 // A move can finish before initMap. Keep those steps on the new map.
                 saveTrail();
                 trail.clear();
+                terrain = new Map();
+                terrainBounds = null;
+                playerPosition = null;
                 trailMapId = null;
                 trailStart = id;
             }
@@ -536,24 +542,44 @@
         setRecordPrizes(savedData);
     }
 
+    function readBonuses(inventory, id) {
+        if (!Array.isArray(inventory)) return;
+        latestInventory = id;
+        metadata.cache.spawn_rate = 0;
+        metadata.cache.speed_rate = 0;
+        for (const item of inventory) {
+            if (item?.category !== "ornaments") continue;
+            const amount = Number(item.modifier);
+            if (!Number.isFinite(amount)) continue;
+            if (item.modifierType === "itemSpawn") metadata.cache.spawn_rate += amount;
+            if (item.modifierType === "speed") metadata.cache.speed_rate += amount;
+        }
+    }
+
+    // Optional fallback when installed after the page has already loaded initMap.
+    function renderedProps(selector) {
+        try {
+            const node = unsafeWindow.document.querySelector(selector);
+            const key = node && Object.keys(node).find(k => k.startsWith("__reactFiber"));
+            if (key) return node[key].return?.memoizedProps;
+        } catch { /* Wait for the next response. */ }
+    }
+
+    function showBonuses(box) {
+        if (!box) return;
+        if (!latestInventory) readBonuses(renderedProps(".ct-wrap .items-container")?.inventory, -1);
+        if (!latestInventory) return;
+        box.querySelector(".ctHelperSpawnRate").textContent = `Spawn +${metadata.cache.spawn_rate}%`;
+        box.querySelector(".ctHelperSpeedRate").textContent = `Speed +${metadata.cache.speed_rate}%`;
+    }
+
     function handleMap(map, id, action) {
         // Late responses can still contain finds, but must not rewind the map.
         recordPrizes(map.cellEvent?.prizes, map.trigger);
         if (id >= trailStart) trackTrail(map, action);
         // Inventory is usually sent with initMap only. A faster move can arrive first.
-        if (id > latestInventory && Array.isArray(map.inventory)) {
-            latestInventory = id;
-            metadata.cache.spawn_rate = 0;
-            metadata.cache.speed_rate = 0;
-            for (const item of map.inventory) {
-                if (item?.category !== "ornaments") continue;
-                const amount = Number(item.modifier);
-                if (!Number.isFinite(amount)) continue;
-                if (item.modifierType === "itemSpawn") metadata.cache.spawn_rate += amount;
-                if (item.modifierType === "speed") metadata.cache.speed_rate += amount;
-            }
-        }
-        if (id > latestMap) {
+        if (id > latestInventory) readBonuses(map.inventory, id);
+        if (id >= trailStart && id > latestMap) {
             latestMap = id;
             if (gameHelper.state !== "Inactive") gameHelper.stop();
             if (action === "initMap") {
@@ -561,6 +587,7 @@
                 nearby = [];
             }
             playerPosition = map.position;
+            scheduleTerrain();
             if (Array.isArray(map.items)) {
                 nearby = map.items.filter(item => typeof item?.image?.url === "string" && item.position);
                 if (nearby.length) chirp_sound.play();
@@ -575,9 +602,43 @@
     // Save when leaving the page or starting another map, not on every step.
     function saveTrail() {
         if (!trailMapId || !trail.size) return;
+        const points = [...trail.values()];
+        maps.set(trailMapId, { points, terrain, bounds: terrainBounds });
         try {
-            sessionStorage.setItem(`ctHelperTrail:${trailMapId}`, JSON.stringify([...trail.values()]));
+            sessionStorage.setItem(`ctHelperTrail:${trailMapId}`, JSON.stringify(points));
+            if (!terrain.size) return;
+            const chunks = [...terrain.values()].map(({ col, row, canvas }) => [col, row, canvas.toDataURL()]);
+            sessionStorage.setItem(`ctHelperScenery:${trailMapId}`, JSON.stringify([terrainBounds, chunks]));
         } catch { /* Keep working in memory when storage is disabled or full. */ }
+    }
+
+    function restoreScenery() {
+        const saved = maps.get(trailMapId);
+        if (saved) {
+            terrain = saved.terrain;
+            terrainBounds = saved.bounds;
+            return;
+        }
+        const data = sessionStorage.getItem(`ctHelperScenery:${trailMapId}`);
+        if (!data) return;
+        const [bounds, chunks] = JSON.parse(data);
+        if (!Array.isArray(chunks) || ![bounds.minX, bounds.maxX, bounds.minY, bounds.maxY].every(Number.isInteger)) return;
+        terrainBounds = bounds;
+        const target = terrain;
+        for (const [col, row, src] of chunks.slice(-128)) {
+            if (!Number.isInteger(col) || !Number.isInteger(row) || !/^data:image\/png;base64,/.test(src)) continue;
+            const img = new Image();
+            img.onload = () => {
+                const chunk = terrainChunk(target, col, row);
+                const ctx = chunk.canvas.getContext("2d");
+                // Never paint over a newer live view while saved images decode.
+                ctx.globalCompositeOperation = "destination-over";
+                ctx.drawImage(img, 0, 0);
+                ctx.globalCompositeOperation = "source-over";
+                if (target === terrain) renderTrail(document.querySelector(".ctTrail"));
+            };
+            img.src = src;
+        }
     }
 
     function trackTrail(map, action) {
@@ -585,23 +646,25 @@
             trailMapId = map.map?.id;
             if (trailMapId) {
                 try {
-                    const points = JSON.parse(sessionStorage.getItem(`ctHelperTrail:${trailMapId}`));
+                    const points = maps.get(trailMapId)?.points ?? JSON.parse(sessionStorage.getItem(`ctHelperTrail:${trailMapId}`));
                     if (Array.isArray(points)) {
                         for (const point of points) {
                             markTile(point, point?.event, point?.blocked, true);
                         }
                     }
                 } catch { /* An unreadable trail must not stop live tracking. */ }
+                try { restoreScenery(); } catch { /* Discard unreadable scenery only. */ }
             }
             if (Array.isArray(map.steps)) {
                 for (const step of map.steps) markTile(step?.position);
             }
         }
-        // Ordinary "You walk ..." updates are speed triggers.
-        const event = [map.cellEvent?.gameType, map.cellEvent?.type, map.trigger?.type].find(
-            type => typeof type === "string" && type.trim() && type !== "speed"
-        ) || (map.trigger?.item ? "Item" : map.cellEvent?.prizes?.length ? "Prize" : "");
+        const event = [map.cellEvent?.gameType, map.cellEvent?.type, !map.trigger?.item && map.trigger?.type].find(isLandmark);
         markTile(map.position, event, map.currentBlocking);
+    }
+
+    function isLandmark(type) {
+        return typeof type === "string" && type.trim() && !/gift|chest|^(speed|items?|tornItems|prizes?|loot|findItem)$/i.test(type.trim());
     }
 
     function markTile(position, event, blocking, restoring = false) {
@@ -609,7 +672,7 @@
         if (!Number.isInteger(x) || !Number.isInteger(y)) return;
         const key = `${x},${y}`;
         const tile = trail.get(key) || { x, y, event: "" };
-        if (typeof event === "string" && event && !(restoring && tile.event)) tile.event = event;
+        if (isLandmark(event) && !(restoring && tile.event)) tile.event = event;
         if (blocking && !(restoring && tile.blocked)) {
             tile.blocked = directions.map((name, i) => {
                 const value = blocking[restoring ? i : name];
@@ -619,11 +682,99 @@
         trail.set(key, tile);
     }
 
+    // The map and its images can finish updating in either order.
+    function scheduleTerrain() {
+        if (terrainPending) return;
+        terrainPending = true;
+        requestAnimationFrame(() => {
+            terrainPending = false;
+            const layer = document.querySelector("#christmastownroot .map-overview .objects-layer");
+            if (layer && playerPosition && captureTerrain(layer)) {
+                renderTrail(document.querySelector(".hardyCTBox .ctTrail"));
+            }
+        });
+    }
+
+    // The DOM uses 30px tiles with rows increasing south. Canvas coordinates
+    // stay in that convention until we overlay Torn's north-positive trail.
+    const terrainPixels = 16;
+    const chunkTiles = 16;
+    function terrainChunk(target, col, row) {
+        const key = `${col},${row}`;
+        let chunk = target.get(key);
+        if (!chunk) {
+            const canvas = document.createElement("canvas");
+            canvas.width = canvas.height = chunkTiles * terrainPixels;
+            chunk = { canvas, col, row };
+        }
+        target.delete(key);
+        target.set(key, chunk);
+        // Bound raw scenery to 32 MiB per map.
+        if (target.size > 128) target.delete(target.keys().next().value);
+        return chunk;
+    }
+
+    function captureTerrain(layer) {
+        const { x, y } = playerPosition;
+        if (!Number.isInteger(x) || !Number.isInteger(y)) return;
+        const left = x - 5, top = -y - 5;
+        const world = layer.closest(".world");
+        const transform = world?.style.transform;
+        if (transform && transform !== "none") {
+            // Use the transition's destination, not the animated screen position.
+            const offset = new DOMMatrixReadOnly(transform);
+            const middle = parseFloat(layer.closest(".negative-coordinates")?.style.top) || 0;
+            if (Math.round(-offset.e / 30) !== left || Math.round((-offset.f - middle) / 30) !== top) return;
+        }
+        const sprites = [];
+        for (const img of layer.querySelectorAll(".ct-object img")) {
+            const node = img.closest(".ct-object");
+            const [col, row, w, h] = ["left", "top", "width", "height"].map(k => parseFloat(node.style[k]) / 30);
+            const dx = col - left, dy = row - top;
+            if (!(dx < 11 && dy < 11 && dx + w > 0 && dy + h > 0)) continue;
+            if (!img.complete) return; // The capturing load listener retries.
+            if (img.naturalWidth) sprites.push({ img, dx, dy, w, h, upper: node.classList.contains("top-level") });
+        }
+        // Composite whole sprites in paint order, including those spanning the
+        // edge. Only use images already loaded by the game. No player or loot layers.
+        const patch = document.createElement("canvas");
+        const px = terrainPixels;
+        patch.width = patch.height = 11 * px;
+        const ctx = patch.getContext("2d");
+        sprites.sort((a, b) => a.upper - b.upper);
+        for (const { img, dx, dy, w, h } of sprites) {
+            ctx.drawImage(img, dx * px, dy * px, w * px, h * px);
+        }
+
+        // Copy the viewport into fixed-size chunks. Revisiting the same area
+        // replaces the old pixels without retaining any of Torn's DOM nodes.
+        const n = chunkTiles;
+        for (let col = Math.floor(left / n) * n; col < left + 11; col += n) {
+            for (let row = Math.floor(top / n) * n; row < top + 11; row += n) {
+                const chunk = terrainChunk(terrain, col, row);
+                const out = chunk.canvas.getContext("2d");
+                const dx = (left - col) * px, dy = (top - row) * px;
+                out.drawImage(patch, dx, dy);
+                // Torn can remove outgoing scenery before updating the camera.
+                out.globalCompositeOperation = "destination-over";
+                out.fillStyle = "#cbd8e0";
+                out.fillRect(dx, dy, patch.width, patch.height);
+                out.globalCompositeOperation = "source-over";
+            }
+        }
+        const bounds = terrainBounds ??= { minX: x, maxX: x, minY: y, maxY: y };
+        bounds.minX = Math.min(bounds.minX, x - 5);
+        bounds.maxX = Math.max(bounds.maxX, x + 5);
+        bounds.minY = Math.min(bounds.minY, y - 5);
+        bounds.maxY = Math.max(bounds.maxY, y + 5);
+        return true;
+    }
+
     function addTrailPanel(box) {
         const panel = createElement("details", { class: "ctTrail" });
         panel.innerHTML = `<summary>Trail map</summary>
             <div class="ctTrailBody">
-                <canvas width="480" height="300" role="img" aria-label="Visited tiles. North is up."></canvas>
+                <canvas width="480" height="300" role="img" aria-label="Scenery, visited tiles and past events. North is up."></canvas>
                 <div><strong class="ctTrailStats"></strong>
                     <label><input type="checkbox"> Follow me</label>
                     <p class="ctTrailLegend"><span>You</span><span>Visited</span><span>Past event</span><span>Open</span><span>Blocked</span></p>
@@ -650,7 +801,7 @@
             stats.textContent = "Waiting for a map position";
             return;
         }
-        let minX = Infinity, minY = Infinity, maxX = -Infinity, maxY = -Infinity;
+        let { minX = Infinity, minY = Infinity, maxX = -Infinity, maxY = -Infinity } = terrainBounds || {};
         const marked = [];
         for (const point of trail.values()) {
             minX = Math.min(minX, point.x);
@@ -660,8 +811,11 @@
             if (point.event) marked.push(point);
         }
         if (playerPosition && panel.querySelector("input").checked) {
-            minX = maxX = playerPosition.x;
-            minY = maxY = playerPosition.y;
+            const radius = terrain.size ? 5 : 0;
+            minX = playerPosition.x - radius;
+            maxX = playerPosition.x + radius;
+            minY = playerPosition.y - radius;
+            maxY = playerPosition.y + radius;
         }
         const scale = Math.min(30, (width - 32) / (maxX - minX + 1), (height - 32) / (maxY - minY + 1));
         const originX = (width - (minX + maxX) * scale) / 2;
@@ -670,7 +824,14 @@
             ctx.fillStyle = color;
             ctx.fillRect(originX + x * scale - size / 2, originY - y * scale - size / 2, size, size);
         }
-        for (const point of trail.values()) draw(point, Math.max(2, scale - 2), "#4188bf");
+        for (const { canvas: image, col, row } of terrain.values()) {
+            const edge = v => Math.round(v - .5 * scale);
+            const left = edge(originX + col * scale), top = edge(originY + row * scale);
+            const right = edge(originX + (col + chunkTiles) * scale);
+            const bottom = edge(originY + (row + chunkTiles) * scale);
+            ctx.drawImage(image, left, top, right - left, bottom - top);
+        }
+        for (const point of trail.values()) draw(point, Math.max(2, scale - 2), terrain.size ? "#147fdb99" : "#4188bf");
         for (const point of marked) {
             draw(point, Math.max(12, scale - 2), "#ffd166");
             const row = document.createElement("p");
@@ -678,7 +839,11 @@
             row.textContent = `${name} · ${point.x}, ${point.y}`;
             events.append(row);
         }
-        if (playerPosition) draw(playerPosition, Math.max(8, scale * 0.55), "#fff");
+        if (playerPosition) {
+            const size = Math.max(8, scale * 0.55);
+            if (terrain.size) draw(playerPosition, size + 3, "#0a1725");
+            draw(playerPosition, size, "#fff");
+        }
         // Keep direction markers inside their source tile. Hide them at low zoom.
         if (scale >= 16) {
             for (const { x, y, blocked } of trail.values()) {
@@ -908,28 +1073,61 @@
         showList(".hardyNearbyItems", "Nearby Items", items);
         showList(".hardyNearbyChests", "Nearby Chests", chests);
         renderTrail(box.querySelector(".ctTrail"));
-        if (latestInventory) {
-            box.querySelector(".ctHelperSpawnRate").textContent = `Spawn +${metadata.cache.spawn_rate}%`;
-            box.querySelector(".ctHelperSpeedRate").textContent = `Speed +${metadata.cache.speed_rate}%`;
-        }
+        showBonuses(box);
     }
 
     function observeMap(root) {
         let pending = false;
+        let sceneryLayer;
+        const sceneryObserver = new MutationObserver(scheduleTerrain);
+        const imageReady = event => {
+            if (event.target.matches?.(".objects-layer .ct-object img")) scheduleTerrain();
+        };
+        root.addEventListener("load", imageReady, true);
+        root.addEventListener("error", imageReady, true);
         function refresh() {
             pending = false;
+            if (!trailStart && !trailMapId) {
+                const { map, position } = renderedProps(".ct-wrap") || {};
+                if (map?.id && position) {
+                    playerPosition ??= position;
+                    trackTrail({ map, position: playerPosition }, "initMap");
+                    scheduleTerrain();
+                }
+            }
+            const layer = root.querySelector(".map-overview .objects-layer");
+            if (sceneryLayer !== layer) {
+                sceneryObserver.disconnect();
+                sceneryLayer = layer;
+                if (layer) {
+                    sceneryObserver.observe(layer, { childList: true, subtree: true, attributeFilter: ["src", "style", "class"] });
+                    const world = layer.closest(".world");
+                    if (world) sceneryObserver.observe(world, { attributeFilter: ["style"] });
+                    scheduleTerrain();
+                }
+            }
             const element = root.querySelector("div[class^='appCTContainer']");
             if (element && !element.querySelector(".hardyCTBox")) {
                 const newBox = createElement("div", { 'class': 'hardyCTBox' });
-                newBox.innerHTML = `<div class="hardyCTHeader">Christmas Town Helper</div> <div class="hardyCTContent"> <div style="display: flex; align-items: center; justify-content: space-between;"> <div style="flex-grow: 1; text-align: center;"> <p class="ctHelperSpawnRate ctHelperSuccess">&nbsp;</p> <p class="ctHelperSpeedRate ctHelperSuccess">&nbsp;</p> </div> <button class="ctRecordLink"> <svg xmlns="http://www.w3.org/2000/svg" width="20" height="20" viewBox="0 0 16 16"> <path fill="currentColor" d="M8 6a2 2 0 1 0 0 4a2 2 0 0 0 0-4ZM7 8a1 1 0 1 1 2 0a1 1 0 0 1-2 0Zm3.618-3.602a.708.708 0 0 1-.824-.567l-.26-1.416a.354.354 0 0 0-.275-.282a6.072 6.072 0 0 0-2.519 0a.354.354 0 0 0-.275.282l-.259 1.416a.71.71 0 0 1-.936.538l-1.359-.484a.355.355 0 0 0-.382.095a5.99 5.99 0 0 0-1.262 2.173a.352.352 0 0 0 .108.378l1.102.931a.704.704 0 0 1 0 1.076l-1.102.931a.352.352 0 0 0-.108.378A5.986 5.986 0 0 0 3.53 12.02a.355.355 0 0 0 .382.095l1.36-.484a.708.708 0 0 1 .936.538l.258 1.416c.026.14.135.252.275.281a6.075 6.075 0 0 0 2.52 0a.353.353 0 0 0 .274-.281l.26-1.416a.71.71 0 0 1 .936-.538l1.359.484c.135.048.286.01.382-.095a5.99 5.99 0 0 0 1.262-2.173a.352.352 0 0 0-.108-.378l-1.102-.931a.703.703 0 0 1 0-1.076l1.102-.931a.352.352 0 0 0 .108-.378A5.985 5.985 0 0 0 12.47 3.98a.355.355 0 0 0-.382-.095l-1.36.484a.71.71 0 0 1-.111.03Zm-6.62.58l.937.333a1.71 1.71 0 0 0 2.255-1.3l.177-.97a5.105 5.105 0 0 1 1.265 0l.178.97a1.708 1.708 0 0 0 2.255 1.3L12 4.977c.255.334.467.698.63 1.084l-.754.637a1.704 1.704 0 0 0 0 2.604l.755.637a4.99 4.99 0 0 1-.63 1.084l-.937-.334a1.71 1.71 0 0 0-2.255 1.3l-.178.97a5.099 5.099 0 0 1-1.265 0l-.177-.97a1.708 1.708 0 0 0-2.255-1.3L4 11.023a4.987 4.987 0 0 1-.63-1.084l.754-.638a1.704 1.704 0 0 0 0-2.603l-.755-.637a5.06 5.06 0 0 1 .63-1.084Z"></path> </svg> </button> </div> <div class="nearby-items-chests"> <div class="hardyNearbyItems"> <label>Nearby Items(0)</label> <div class="content"></div> </div> <div class="hardyNearbyChests"> <label>Nearby Chests(0)</label> <div class="content"></div> </div> </div> </div>`;
+                newBox.innerHTML = `<div class="hardyCTHeader">Christmas Town Helper</div>
+                    <div class="hardyCTContent">
+                        <div class="ctToolbar">
+                            <div class="ctBonuses ctHelperSuccess">
+                                <span class="ctHelperSpawnRate">Spawn —</span>
+                                <span class="ctHelperSpeedRate">Speed —</span>
+                            </div>
+                            <button class="ctRecordLink" type="button" aria-label="Christmas Town Helper preferences">⚙︎</button>
+                        </div>
+                        <div class="nearby-items-chests">
+                            <div class="hardyNearbyItems"><label>Nearby Items (0)</label><div class="content"></div></div>
+                            <div class="hardyNearbyChests"><label>Nearby Chests (0)</label><div class="content"></div></div>
+                        </div>
+                    </div>`;
                 element.insertBefore(newBox, element.children[1] ?? null);
-                const settings = newBox.querySelector(".ctRecordLink");
-                settings.type = "button";
-                settings.setAttribute("aria-label", "Christmas Town Helper preferences");
-                settings.addEventListener("click", createPreferencesBox);
+                newBox.querySelector(".ctRecordLink").addEventListener("click", createPreferencesBox);
                 addTrailPanel(newBox);
                 renderMap();
-            }
+            } else if (!latestInventory) showBonuses(root.querySelector(".hardyCTBox"));
             highlightItems(root);
             highlightNPC(root);
             placeMapGuide(root);
@@ -1059,7 +1257,25 @@
         }
         //santa clawz
         if (saved.checkbox["santa_clawz"] === "yes") {
-            GM_addStyle(`[class^='cell'] img[src^='data:image/png;base64,iVBORw0KGgoAAAANSUhEUgAAAGQAAABkCAMAAABHPGVmAAADAFBMVEUAAADuy'], [class^='cell'] img[src^='data:image/png;base64,iVBORw0KGgoAAAANSUhEUgAAAGQAAABkCAMAAABHPGVmAAADAFBMVEUAAADu4'], [class^='cell'] img[src^='data:image/png;base64,iVBORw0KGgoAAAANSUhEUgAAAGQAAABkCAMAAABHPGVmAAADAFBMVEUAAADms'], [class^='cell'] img[src^='data:image/png;base64,iVBORw0KGgoAAAANSUhEUgAAAGQAAABkCAMAAABHPGVmAAADAFBMVEUAAADjr'], [class^='cell'] img[src^='data:image/png;base64,iVBORw0KGgoAAAANSUhEUgAAAGQAAABkCAMAAABHPGVmAAADAFBMVEUAAADj4'], [class^='cell'] img[src^='data:image/png;base64,iVBORw0KGgoAAAANSUhEUgAAAGQAAABkCAMAAABHPGVmAAADAFBMVEUAAADSx'], [class^='cell'] img[src^='data:image/png;base64,iVBORw0KGgoAAAANSUhEUgAAAGQAAABkCAMAAABHPGVmAAADAFBMVEUAAADPy'], [class^='cell'] img[src^='data:image/png;base64,iVBORw0KGgoAAAANSUhEUgAAAGQAAABkCAMAAABHPGVmAAADAFBMVEUAAADOx'], [class^='cell'] img[src^='data:image/png;base64,iVBORw0KGgoAAAANSUhEUgAAAGQAAABkCAMAAABHPGVmAAADAFBMVEUAAADLx'], [class^='cell'] img[src^='data:image/png;base64,iVBORw0KGgoAAAANSUhEUgAAAGQAAABkCAMAAABHPGVmAAADAFBMVEUAAADKq'], [class^='cell'] img[src^='data:image/png;base64,iVBORw0KGgoAAAANSUhEUgAAAGQAAABkCAMAAABHPGVmAAADAFBMVEUAAADCS'], [class^='cell'] img[src^='data:image/png;base64,iVBORw0KGgoAAAANSUhEUgAAAGQAAABkCAMAAABHPGVmAAADAFBMVEUAAAD03'], [class^='cell'] img[src^='data:image/png;base64,iVBORw0KGgoAAAANSUhEUgAAAGQAAABkCAMAAABHPGVmAAADAFBMVEUAAACun'], [class^='cell'] img[src^='data:image/png;base64,iVBORw0KGgoAAAANSUhEUgAAAGQAAABkCAMAAABHPGVmAAADAFBMVEUAAACnk'], [class^='cell'] img[src^='data:image/png;base64,iVBORw0KGgoAAAANSUhEUgAAAGQAAABkCAMAAABHPGVmAAADAFBMVEUAAACmg'], [class^='cell'] img[src^='data:image/png;base64,iVBORw0KGgoAAAANSUhEUgAAAGQAAABkCAMAAABHPGVmAAADAFBMVEUAAACSe'], [class^='cell'] img[src^='data:image/png;base64,iVBORw0KGgoAAAANSUhEUgAAAGQAAABkCAMAAABHPGVmAAADAFBMVEUAAACGL'], [class^='cell'] img[src^='data:image/png;base64,iVBORw0KGgoAAAANSUhEUgAAAGQAAABkCAMAAABHPGVmAAADAFBMVEUAAAC1U'], [class^='cell'] img[src^='data:image/png;base64,iVBORw0KGgoAAAANSUhEUgAAAGQAAABkCAMAAABHPGVmAAADAFBMVEUAAAC0w'], [class^='cell'] img[src^='data:image/png;base64,iVBORw0KGgoAAAANSUhEUgAAAGQAAABkCAMAAABHPGVmAAADAFBMVEUAAAByX'], [class^='cell'] img[src^='data:image/png;base64,iVBORw0KGgoAAAANSUhEUgAAAGQAAABkCAMAAABHPGVmAAADAFBMVEUAAABsX'], [class^='cell'] img[src^='data:image/png;base64,iVBORw0KGgoAAAANSUhEUgAAAGQAAABkCAMAAABHPGVmAAADAFBMVEUAAAB7g'], [class^='cell'] img[src^='data:image/png;base64,iVBORw0KGgoAAAANSUhEUgAAAGQAAABkCAMAAABHPGVmAAACzVBMVEUAAACTM'], [class^='cell'] img[src^='data:image/png;base64,iVBORw0KGgoAAAANSUhEUgAAAGQAAABkCAMAAABHPGVmAAAC9FBMVEUAAADlw'], [class^='cell'] img[src^='data:image/png;base64,iVBORw0KGgoAAAANSUhEUgAAAGQAAABkCAMAAABHPGVmAAAC9FBMVEUAAAD67'], [class^='cell'] img[src^='data:image/png;base64,iVBORw0KGgoAAAANSUhEUgAAAGQAAABkCAMAAABHPGVmAAAC9FBMVEUAAACnR'], [class^='cell'] img[src^='data:image/png;base64,iVBORw0KGgoAAAANSUhEUgAAAGQAAABkCAMAAABHPGVmAAAC91BMVEUAAADy2'], [class^='cell'] img[src^='data:image/png;base64,iVBORw0KGgoAAAANSUhEUgAAAGQAAABkCAMAAABHPGVmAAAC91BMVEUAAADrw'], [class^='cell'] img[src^='data:image/png;base64,iVBORw0KGgoAAAANSUhEUgAAAGQAAABkCAMAAABHPGVmAAAC91BMVEUAAADlt'], [class^='cell'] img[src^='data:image/png;base64,iVBORw0KGgoAAAANSUhEUgAAAGQAAABkCAMAAABHPGVmAAAC91BMVEUAAADl5'], [class^='cell'] img[src^='data:image/png;base64,iVBORw0KGgoAAAANSUhEUgAAAGQAAABkCAMAAABHPGVmAAAC91BMVEUAAADgp'], [class^='cell'] img[src^='data:image/png;base64,iVBORw0KGgoAAAANSUhEUgAAAGQAAABkCAMAAABHPGVmAAAC91BMVEUAAADgo'], [class^='cell'] img[src^='data:image/png;base64,iVBORw0KGgoAAAANSUhEUgAAAGQAAABkCAMAAABHPGVmAAAC91BMVEUAAADak'], [class^='cell'] img[src^='data:image/png;base64,iVBORw0KGgoAAAANSUhEUgAAAGQAAABkCAMAAABHPGVmAAAC91BMVEUAAADKx'], [class^='cell'] img[src^='data:image/png;base64,iVBORw0KGgoAAAANSUhEUgAAAGQAAABkCAMAAABHPGVmAAAC91BMVEUAAADJn'], [class^='cell'] img[src^='data:image/png;base64,iVBORw0KGgoAAAANSUhEUgAAAGQAAABkCAMAAABHPGVmAAAC91BMVEUAAAD9+'], [class^='cell'] img[src^='data:image/png;base64,iVBORw0KGgoAAAANSUhEUgAAAGQAAABkCAMAAABHPGVmAAAC91BMVEUAAAD57'], [class^='cell'] img[src^='data:image/png;base64,iVBORw0KGgoAAAANSUhEUgAAAGQAAABkCAMAAABHPGVmAAAC91BMVEUAAAD16'], [class^='cell'] img[src^='data:image/png;base64,iVBORw0KGgoAAAANSUhEUgAAAGQAAABkCAMAAABHPGVmAAAC91BMVEUAAAClR'], [class^='cell'] img[src^='data:image/png;base64,iVBORw0KGgoAAAANSUhEUgAAAGQAAABkCAMAAABHPGVmAAAC91BMVEUAAACdN'], [class^='cell'] img[src^='data:image/png;base64,iVBORw0KGgoAAAANSUhEUgAAAGQAAABkCAMAAABHPGVmAAAC91BMVEUAAAC0R'], [class^='cell'] img[src^='data:image/png;base64,iVBORw0KGgoAAAANSUhEUgAAAGQAAABkCAMAAABHPGVmAAAC91BMVEUAAABxW'], [class^='cell'] img[src^='data:image/png;base64,iVBORw0KGgoAAAANSUhEUgAAAGQAAABkCAMAAABHPGVmAAAC8VBMVEUAAADKe'], [class^='cell'] img[src^='data:image/png;base64,iVBORw0KGgoAAAANSUhEUgAAAGQAAABkCAMAAABHPGVmAAAC8VBMVEUAAADKc'], [class^='cell'] img[src^='data:image/png;base64,iVBORw0KGgoAAAANSUhEUgAAAGQAAABkCAMAAABHPGVmAAAC7lBMVEUAAACXN'], [class^='cell'] img[src^='data:image/png;base64,iVBORw0KGgoAAAANSUhEUgAAAGQAAABkCAMAAABHPGVmAAAC/VBMVEUAAADy1'], [class^='cell'] img[src^='data:image/png;base64,iVBORw0KGgoAAAANSUhEUgAAAGQAAABkCAMAAABHPGVmAAAC/VBMVEUAAADw7'], [class^='cell'] img[src^='data:image/png;base64,iVBORw0KGgoAAAANSUhEUgAAAGQAAABkCAMAAABHPGVmAAAC/VBMVEUAAADvz'], [class^='cell'] img[src^='data:image/png;base64,iVBORw0KGgoAAAANSUhEUgAAAGQAAABkCAMAAABHPGVmAAAC/VBMVEUAAADu6'], [class^='cell'] img[src^='data:image/png;base64,iVBORw0KGgoAAAANSUhEUgAAAGQAAABkCAMAAABHPGVmAAAC/VBMVEUAAADsx'], [class^='cell'] img[src^='data:image/png;base64,iVBORw0KGgoAAAANSUhEUgAAAGQAAABkCAMAAABHPGVmAAAC/VBMVEUAAADrx'], [class^='cell'] img[src^='data:image/png;base64,iVBORw0KGgoAAAANSUhEUgAAAGQAAABkCAMAAABHPGVmAAAC/VBMVEUAAADr1'], [class^='cell'] img[src^='data:image/png;base64,iVBORw0KGgoAAAANSUhEUgAAAGQAAABkCAMAAABHPGVmAAAC/VBMVEUAAADpv'], [class^='cell'] img[src^='data:image/png;base64,iVBORw0KGgoAAAANSUhEUgAAAGQAAABkCAMAAABHPGVmAAAC/VBMVEUAAADnt'], [class^='cell'] img[src^='data:image/png;base64,iVBORw0KGgoAAAANSUhEUgAAAGQAAABkCAMAAABHPGVmAAAC/VBMVEUAAADe6'], [class^='cell'] img[src^='data:image/png;base64,iVBORw0KGgoAAAANSUhEUgAAAGQAAABkCAMAAABHPGVmAAAC/VBMVEUAAADc2'], [class^='cell'] img[src^='data:image/png;base64,iVBORw0KGgoAAAANSUhEUgAAAGQAAABkCAMAAABHPGVmAAAC/VBMVEUAAADVg'], [class^='cell'] img[src^='data:image/png;base64,iVBORw0KGgoAAAANSUhEUgAAAGQAAABkCAMAAABHPGVmAAAC/VBMVEUAAADOv'], [class^='cell'] img[src^='data:image/png;base64,iVBORw0KGgoAAAANSUhEUgAAAGQAAABkCAMAAABHPGVmAAAC/VBMVEUAAADLh'], [class^='cell'] img[src^='data:image/png;base64,iVBORw0KGgoAAAANSUhEUgAAAGQAAABkCAMAAABHPGVmAAAC/VBMVEUAAADFV'], [class^='cell'] img[src^='data:image/png;base64,iVBORw0KGgoAAAANSUhEUgAAAGQAAABkCAMAAABHPGVmAAAC/VBMVEUAAADEx'], [class^='cell'] img[src^='data:image/png;base64,iVBORw0KGgoAAAANSUhEUgAAAGQAAABkCAMAAABHPGVmAAAC/VBMVEUAAAD68'], [class^='cell'] img[src^='data:image/png;base64,iVBORw0KGgoAAAANSUhEUgAAAGQAAABkCAMAAABHPGVmAAAC/VBMVEUAAAD28'], [class^='cell'] img[src^='data:image/png;base64,iVBORw0KGgoAAAANSUhEUgAAAGQAAABkCAMAAABHPGVmAAAC/VBMVEUAAACup'], [class^='cell'] img[src^='data:image/png;base64,iVBORw0KGgoAAAANSUhEUgAAAGQAAABkCAMAAABHPGVmAAAC/VBMVEUAAACQN'], [class^='cell'] img[src^='data:image/png;base64,iVBORw0KGgoAAAANSUhEUgAAAGQAAABkCAMAAABHPGVmAAAC/VBMVEUAAAC0p'], [class^='cell'] img[src^='data:image/png;base64,iVBORw0KGgoAAAANSUhEUgAAAGQAAABkCAMAAABHPGVmAAAC/VBMVEUAAAC0l'], [class^='cell'] img[src^='data:image/png;base64,iVBORw0KGgoAAAANSUhEUgAAAGQAAABkCAMAAABHPGVmAAAC/VBMVEUAAABsX'], [class^='cell'] img[src^='data:image/png;base64,iVBORw0KGgoAAAANSUhEUgAAAGQAAABkCAMAAABHPGVmAAAC/VBMVEUAAABpe'], [class^='cell'] img[src^='data:image/png;base64,iVBORw0KGgoAAAANSUhEUgAAAGQAAABkCAMAAABHPGVmAAAC/VBMVEUAAAB2V'], [class^='cell'] img[src^='data:image/png;base64,iVBORw0KGgoAAAANSUhEUgAAAGQAAABkCAMAAABHPGVmAAAC/VBMVEUAAAB/e'], [class^='cell'] img[src^='data:image/png;base64,iVBORw0KGgoAAAANSUhEUgAAAGQAAABkCAMAAABHPGVmAAAC+lBMVEUAAADy1'], [class^='cell'] img[src^='data:image/png;base64,iVBORw0KGgoAAAANSUhEUgAAAGQAAABkCAMAAABHPGVmAAAC+lBMVEUAAADt5'], [class^='cell'] img[src^='data:image/png;base64,iVBORw0KGgoAAAANSUhEUgAAAGQAAABkCAMAAABHPGVmAAAC+lBMVEUAAADj4'], [class^='cell'] img[src^='data:image/png;base64,iVBORw0KGgoAAAANSUhEUgAAAGQAAABkCAMAAABHPGVmAAAC+lBMVEUAAADf0'], [class^='cell'] img[src^='data:image/png;base64,iVBORw0KGgoAAAANSUhEUgAAAGQAAABkCAMAAABHPGVmAAAC+lBMVEUAAADcr'], [class^='cell'] img[src^='data:image/png;base64,iVBORw0KGgoAAAANSUhEUgAAAGQAAABkCAMAAABHPGVmAAAC+lBMVEUAAADal'], [class^='cell'] img[src^='data:image/png;base64,iVBORw0KGgoAAAANSUhEUgAAAGQAAABkCAMAAABHPGVmAAAC+lBMVEUAAADLv'], [class^='cell'] img[src^='data:image/png;base64,iVBORw0KGgoAAAANSUhEUgAAAGQAAABkCAMAAABHPGVmAAAC+lBMVEUAAADJx'], [class^='cell'] img[src^='data:image/png;base64,iVBORw0KGgoAAAANSUhEUgAAAGQAAABkCAMAAABHPGVmAAAC+lBMVEUAAAD9+'], [class^='cell'] img[src^='data:image/png;base64,iVBORw0KGgoAAAANSUhEUgAAAGQAAABkCAMAAABHPGVmAAAC+lBMVEUAAACnl'], [class^='cell'] img[src^='data:image/png;base64,iVBORw0KGgoAAAANSUhEUgAAAGQAAABkCAMAAABHPGVmAAAC+lBMVEUAAACWM'], [class^='cell'] img[src^='data:image/png;base64,iVBORw0KGgoAAAANSUhEUgAAAGQAAABkCAMAAABHPGVmAAAC+lBMVEUAAACMh'], [class^='cell'] img[src^='data:image/png;base64,iVBORw0KGgoAAAANSUhEUgAAAGQAAABkCAMAAABHPGVmAAAC+lBMVEUAAAC+Y'] {display: none;}`);
+            const prefix = "data:image/png;base64,iVBORw0KGgoAAAANSUhEUgAAAGQAAABkCAMAAABHPGVmAAA";
+            const variants = `
+                DAFBMVEUAAADuy DAFBMVEUAAADu4 DAFBMVEUAAADms DAFBMVEUAAADjr DAFBMVEUAAADj4 DAFBMVEUAAADSx
+                DAFBMVEUAAADPy DAFBMVEUAAADOx DAFBMVEUAAADLx DAFBMVEUAAADKq DAFBMVEUAAADCS DAFBMVEUAAAD03
+                DAFBMVEUAAACun DAFBMVEUAAACnk DAFBMVEUAAACmg DAFBMVEUAAACSe DAFBMVEUAAACGL DAFBMVEUAAAC1U
+                DAFBMVEUAAAC0w DAFBMVEUAAAByX DAFBMVEUAAABsX DAFBMVEUAAAB7g CzVBMVEUAAACTM C9FBMVEUAAADlw
+                C9FBMVEUAAAD67 C9FBMVEUAAACnR C91BMVEUAAADy2 C91BMVEUAAADrw C91BMVEUAAADlt C91BMVEUAAADl5
+                C91BMVEUAAADgp C91BMVEUAAADgo C91BMVEUAAADak C91BMVEUAAADKx C91BMVEUAAADJn C91BMVEUAAAD9+
+                C91BMVEUAAAD57 C91BMVEUAAAD16 C91BMVEUAAAClR C91BMVEUAAACdN C91BMVEUAAAC0R C91BMVEUAAABxW
+                C8VBMVEUAAADKe C8VBMVEUAAADKc C7lBMVEUAAACXN C/VBMVEUAAADy1 C/VBMVEUAAADw7 C/VBMVEUAAADvz
+                C/VBMVEUAAADu6 C/VBMVEUAAADsx C/VBMVEUAAADrx C/VBMVEUAAADr1 C/VBMVEUAAADpv C/VBMVEUAAADnt
+                C/VBMVEUAAADe6 C/VBMVEUAAADc2 C/VBMVEUAAADVg C/VBMVEUAAADOv C/VBMVEUAAADLh C/VBMVEUAAADFV
+                C/VBMVEUAAADEx C/VBMVEUAAAD68 C/VBMVEUAAAD28 C/VBMVEUAAACup C/VBMVEUAAACQN C/VBMVEUAAAC0p
+                C/VBMVEUAAAC0l C/VBMVEUAAABsX C/VBMVEUAAABpe C/VBMVEUAAAB2V C/VBMVEUAAAB/e C+lBMVEUAAADy1
+                C+lBMVEUAAADt5 C+lBMVEUAAADj4 C+lBMVEUAAADf0 C+lBMVEUAAADcr C+lBMVEUAAADal C+lBMVEUAAADLv
+                C+lBMVEUAAADJx C+lBMVEUAAAD9+ C+lBMVEUAAACnl C+lBMVEUAAACWM C+lBMVEUAAACMh C+lBMVEUAAAC+Y
+            `.trim().split(/\s+/);
+            const selectors = variants.map(id => `[class^='cell'] img[src^='${prefix}${id}']`);
+            GM_addStyle(`${selectors.join(", ")} {display: none;}`);
         }
         GM_addStyle(`div[ct_garland_clicks="num_1"], div[ct_garland_clicks="num_2"], div[ct_garland_clicks="num_3"] {
             background-color: yellow;
@@ -1325,18 +1541,19 @@
 .hardyCTBox p { margin: 2px 0; }
 .hardyCTHeader { background-color: #200505; color: #f2f2f2; padding: 6px; font-size: 1.5em; font-weight: bold; text-align: center; border-radius: 10px 10px 0 0; }
 .hardyCTContent { padding: 10px; font-size: 1.2em; position:relative; }
-.ctRecordLink { color: #121212; border: none; padding: 8px; cursor: pointer; }
-.nearby-items-chests { display: flex; justify-content: space-between; margin-top: 10px; }
+.ctRecordLink { font:22px/24px sans-serif; border:none; padding:0 4px; cursor:pointer; }
+.nearby-items-chests { display: flex; justify-content: space-between; margin-top: 6px; }
 .hardyNearbyItems, .hardyNearbyChests { background-color: #f9f9f9; padding: 5px; border: 1px solid #ddd; border-radius: 8px; flex: 1;}
 .hardyNearbyItems { margin-right: 5px; }
 .hardyNearbyChests { margin-left: 5px; }
 .hardyNearbyItems label, .hardyNearbyChests label { display: block; text-align: center; font-weight: bold; font-size: 1.1em; }
 .hardyNearbyItems .content, .hardyNearbyChests .content { padding: 10px; border-radius: 5px; text-align: left; font-size: 0.9em; line-height: 1.3; overflow-y: auto; max-height: 80px; }
 .ctHelperSuccess { color: green; font-weight: bold; }
-.hardyCTContent > div:first-child { display: flex; align-items: center; justify-content: space-between; }
-.hardyCTContent > div:first-child > div { display:flex; flex-wrap:wrap; justify-content:center; gap:2px 16px; padding-left:80px; }
+.ctToolbar { display:flex; align-items:center; padding-left:80px; }
+.ctBonuses { display:flex; flex:1; flex-wrap:wrap; justify-content:center; gap:1px 12px; font: bold 12px/16px sans-serif; }
+.ctBonuses span { white-space:nowrap; }
 .ctTrail { font-size:13px; line-height:1.5; }
-.ctTrail summary { cursor:pointer; font-weight:bold; position:absolute; top:14px; left:10px; padding:4px; }
+.ctTrail summary { cursor:pointer; font-weight:bold; position:absolute; top:8px; left:10px; padding:4px; }
 .ctTrail summary:hover { text-decoration:underline; }
 .ctTrail.ctSide .ctTrailBody { position:absolute; top:-30px; left:calc(100% + 12px); width:320px; box-sizing:border-box; }
 .ctTrailBody { display:flex; flex-wrap:wrap; align-items:center; gap:12px; padding:8px; margin-top:5px; background:#142334; color:#f6fafc; border-radius:7px; }

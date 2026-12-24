@@ -10,11 +10,15 @@ If you're using the local 3.1.0 build, install this version once to enable updat
 
 Select **Trail map** beside the bonuses. It opens beside the game when there's room, or inside the helper panel on smaller screens. It keeps recording while closed.
 
-North is up. White shows your position, blue shows visited tiles, and gold marks past events. The list gives the latest recorded event type and coordinates for each marked tile. An event may have ended or moved.
+The minimap stitches together the scenery from each 11 × 11 view as Torn loads it. You can see the surrounding terrain immediately. Players, NPCs and temporary loot stay off the background.
+
+North is up. White shows your position, blue shows visited tiles, and gold marks past events. The list gives the latest recorded event type and coordinates for each marked tile. Gift and chest finds still count in the Items Table, but leave no event markers.
 
 Select **Follow me** for a close-up centered on your character. Small dots around each tile show the directions Torn last reported as open (mint) or blocked (red). Dots are hidden when the overview gets too crowded. Clear **Follow me** to see the full trail again.
 
-The helper uses recent steps and events Torn sends during play. It skips routine walking messages and makes no extra game requests. Unexplored tiles and hidden triggers remain unknown. Each map's trail stays in this tab's session storage across reloads when available.
+Only steps and events Torn reports count toward the trail. Seeing a tile doesn't mark it visited or reveal hidden triggers. The helper skips routine walking messages and makes no extra game requests.
+
+Returning to a map restores its scenery, steps and events separately from other maps. The helper keeps up to 32 MiB of scenery per map and saves a snapshot in this tab's session storage when space permits. If storage is unavailable, maps stay in memory until reload.
 
 ## Combination chests
 
