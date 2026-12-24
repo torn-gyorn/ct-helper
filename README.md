@@ -14,7 +14,12 @@ The minimap stitches together the scenery from each 11 × 11 view as Torn loads 
 
 North is up. White shows your position, blue shows visited tiles, and gold marks past events. The list gives the latest recorded event type and coordinates for each marked tile. Gift and chest finds still count in the Items Table, but leave no event markers.
 
-Select **Follow me** for a close-up centered on your character. Small dots around each tile show the directions Torn last reported as open (mint) or blocked (red). Dots are hidden when the overview gets too crowded. Clear **Follow me** to see the full trail again.
+The minimap starts in **Follow me** mode. Small dots around each tile show the directions Torn last reported as open (mint) or blocked (red). Dots are hidden when the overview gets too crowded.
+
+- Drag to pan, or focus the map and use the arrow keys. Panning pauses following.
+- Scroll over the map to zoom around the pointer. Use **−** and **+** to zoom while following.
+- **Fit map** shows everything explored. **Reset view** (or **Home** on the focused map) restores the original zoom and resumes following.
+- **Export PNG** saves the full explored map at up to 4,096 pixels per side, independent of the current view. Clear **Include markers** for scenery alone. The export setting leaves the live display unchanged.
 
 Only steps and events Torn reports count toward the trail. Seeing a tile doesn't mark it visited or reveal hidden triggers. The helper skips routine walking messages and makes no extra game requests.
 

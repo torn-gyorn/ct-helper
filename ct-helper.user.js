@@ -1,7 +1,7 @@
 // ==UserScript==
 // @name         Christmas Town Helper
 // @namespace    hardy.ct.helper
-// @version      3.5.0
+// @version      3.6.0
 // @description  Live directions to Christmas Town finds, combination chest suggestions, prize tracking and minigame helpers.
 // @author       Hardy [2131687] — Changes made by Gyorn
 // @match        https://www.torn.com/christmas_town.php*
@@ -29,6 +29,7 @@
     const maps = new Map();
     let terrain = new Map();
     let terrainBounds, terrainPending;
+    let trailView = { mode: "follow" };
     let trailMapId;
     let trailStart = 0;
     let saved;
@@ -495,6 +496,7 @@
                 trail.clear();
                 terrain = new Map();
                 terrainBounds = null;
+                trailView = { mode: "follow" };
                 playerPosition = null;
                 trailMapId = null;
                 trailStart = id;
@@ -774,33 +776,102 @@
         const panel = createElement("details", { class: "ctTrail" });
         panel.innerHTML = `<summary>Trail map</summary>
             <div class="ctTrailBody">
-                <canvas width="480" height="300" role="img" aria-label="Scenery, visited tiles and past events. North is up."></canvas>
+                <canvas width="480" height="300" tabindex="0" role="img" aria-label="Minimap. North is up. Drag or use arrow keys to pan. Scroll or use plus and minus to zoom."></canvas>
                 <div><strong class="ctTrailStats"></strong>
-                    <label><input type="checkbox"> Follow me</label>
+                    <label><input class="ctFollow" type="checkbox" checked> Follow me</label>
+                    <div class="ctViewTools">
+                        <button type="button" aria-label="Zoom out">−</button>
+                        <button type="button" aria-label="Zoom in">+</button>
+                        <button type="button">Fit map</button>
+                        <button type="button">Reset view</button>
+                    </div>
                     <p class="ctTrailLegend"><span>You</span><span>Visited</span><span>Past event</span><span>Open</span><span>Blocked</span></p>
                     <div class="ctTrailEvents"></div>
+                    <div class="ctViewTools">
+                        <button type="button" title="Save the full map">Export PNG</button>
+                        <label><input class="ctMarkers" type="checkbox" checked> Include markers</label>
+                    </div>
+                    <span role="status"></span>
                 </div>
             </div>`;
         panel.addEventListener("toggle", () => renderTrail(panel));
-        panel.addEventListener("change", () => renderTrail(panel));
+        bindTrailControls(panel);
         box.querySelector(".hardyCTContent").append(panel);
     }
 
-    function renderTrail(panel) {
-        if (!panel?.open) return;
-        const right = panel.closest(".hardyCTBox").getBoundingClientRect().right;
-        panel.classList.toggle("ctSide", document.documentElement.clientWidth - right >= 340);
+    function bindTrailControls(panel) {
         const canvas = panel.querySelector("canvas");
-        const ctx = canvas.getContext("2d");
-        const { width, height } = canvas;
-        ctx.clearRect(0, 0, width, height);
-        const events = panel.querySelector(".ctTrailEvents");
-        events.replaceChildren();
-        const stats = panel.querySelector(".ctTrailStats");
-        if (!trail.size) {
-            stats.textContent = "Waiting for a map position";
-            return;
+        const follow = panel.querySelector(".ctFollow");
+        const [minus, plus, fit, reset, save] = panel.querySelectorAll("button");
+        function mode(name) {
+            trailView = { mode: name };
+            renderTrail(panel);
         }
+        function pan(dx, dy) {
+            const v = trailView;
+            if (!v.scale) return;
+            v.mode = "manual";
+            v.x -= dx / v.scale;
+            v.y += dy / v.scale;
+            paintView(panel);
+        }
+        function zoom(factor, dx = 0, dy = 0) {
+            const v = trailView;
+            if (!v.scale) return;
+            const old = v.scale;
+            v.scale = Math.max(Math.min(6, v.fit), Math.min(96, old * factor));
+            // Keep the world coordinate under the pointer stationary.
+            if (v.mode !== "follow" || dx || dy) pan(dx * (1 - v.scale / old), dy * (1 - v.scale / old));
+            else {
+                v.followScale = v.scale;
+                paintView(panel);
+            }
+        }
+        minus.onclick = () => zoom(0.8);
+        plus.onclick = () => zoom(1.25);
+        fit.onclick = () => mode("fit");
+        reset.onclick = () => mode("follow");
+        follow.onchange = () => mode(follow.checked ? "follow" : "fit");
+        save.onclick = () => exportTrail(panel);
+        let drag;
+        canvas.onpointerdown = e => {
+            if (!e.isPrimary || e.button !== 0) return;
+            canvas.setPointerCapture(e.pointerId);
+            drag = e;
+        };
+        canvas.onlostpointercapture = () => { drag = null; };
+        canvas.onpointermove = e => {
+            if (drag?.pointerId !== e.pointerId) return;
+            const r = canvas.getBoundingClientRect();
+            pan((e.clientX - drag.clientX) * canvas.width / r.width, (e.clientY - drag.clientY) * canvas.height / r.height);
+            drag = e;
+        };
+        canvas.addEventListener("wheel", e => {
+            e.preventDefault();
+            e.stopPropagation();
+            const r = canvas.getBoundingClientRect();
+            const dx = canvas.width / r.width, dy = canvas.height / r.height;
+            if (e.shiftKey || Math.abs(e.deltaX) > Math.abs(e.deltaY)) {
+                pan(-(e.deltaX || e.deltaY) * dx, 0);
+            } else {
+                const delta = e.deltaY * (e.deltaMode ? 18 : 1);
+                zoom(Math.exp(-Math.max(-1, Math.min(1, delta / 400))),
+                    (e.clientX - r.left) * dx - canvas.width / 2, (e.clientY - r.top) * dy - canvas.height / 2);
+            }
+        }, { passive: false });
+        canvas.onkeydown = e => {
+            const moves = { ArrowUp: [0, 40], ArrowDown: [0, -40], ArrowLeft: [40, 0], ArrowRight: [-40, 0] };
+            if (moves[e.key]) pan(...moves[e.key]);
+            else if (e.key === "+" || e.key === "=") plus.click();
+            else if (e.key === "-") minus.click();
+            else if (e.key === "Home") reset.click();
+            else return;
+            e.stopPropagation();
+            e.preventDefault();
+        };
+    }
+
+    function trailExtent() {
         let { minX = Infinity, minY = Infinity, maxX = -Infinity, maxY = -Infinity } = terrainBounds || {};
         const marked = [];
         for (const point of trail.values()) {
@@ -810,16 +881,91 @@
             maxY = Math.max(maxY, point.y);
             if (point.event) marked.push(point);
         }
-        if (playerPosition && panel.querySelector("input").checked) {
-            const radius = terrain.size ? 5 : 0;
-            minX = playerPosition.x - radius;
-            maxX = playerPosition.x + radius;
-            minY = playerPosition.y - radius;
-            maxY = playerPosition.y + radius;
+        return { minX, maxX, minY, maxY, marked, x: (minX + maxX) / 2, y: (minY + maxY) / 2,
+            cols: maxX - minX + 1, rows: maxY - minY + 1 };
+    }
+
+    function renderTrail(panel) {
+        if (!panel?.open) return;
+        const right = panel.closest(".hardyCTBox").getBoundingClientRect().right;
+        panel.classList.toggle("ctSide", document.documentElement.clientWidth - right >= 340);
+        const canvas = panel.querySelector("canvas");
+        const events = panel.querySelector(".ctTrailEvents");
+        events.replaceChildren();
+        const stats = panel.querySelector(".ctTrailStats");
+        if (!trail.size) {
+            canvas.getContext("2d").clearRect(0, 0, canvas.width, canvas.height);
+            stats.textContent = "Waiting for a map position";
+            return;
         }
-        const scale = Math.min(30, (width - 32) / (maxX - minX + 1), (height - 32) / (maxY - minY + 1));
-        const originX = (width - (minX + maxX) * scale) / 2;
-        const originY = (height + (minY + maxY) * scale) / 2;
+        const v = trailView;
+        const bounds = v.bounds = trailExtent();
+        v.fit = Math.min(30, (canvas.width - 32) / bounds.cols, (canvas.height - 32) / bounds.rows);
+        if (v.mode === "follow" && playerPosition) {
+            v.x = playerPosition.x;
+            v.y = playerPosition.y;
+            v.scale = v.followScale ?? (terrain.size ? (canvas.height - 32) / 11 : 30);
+        } else if (v.mode !== "manual") {
+            v.x = bounds.x;
+            v.y = bounds.y;
+            v.scale = v.fit;
+        }
+        paintView(panel);
+        for (const point of bounds.marked) {
+            const row = document.createElement("p");
+            const name = point.event.replace(/^game(?=[A-Z])/, "").replace(/([a-z])([A-Z])/g, "$1 $2");
+            row.textContent = `${name} · ${point.x}, ${point.y}`;
+            events.append(row);
+        }
+        const count = bounds.marked.length;
+        stats.textContent = `${trail.size} visited · ${count} event tile${count === 1 ? "" : "s"}`;
+        if (!count) events.textContent = "No events recorded on this map yet.";
+    }
+
+    function paintView(panel) {
+        const canvas = panel.querySelector("canvas");
+        const v = trailView, b = v.bounds;
+        const pad = 80 / v.scale;
+        v.x = Math.max(b.minX - pad, Math.min(b.maxX + pad, v.x));
+        v.y = Math.max(b.minY - pad, Math.min(b.maxY + pad, v.y));
+        panel.querySelector(".ctFollow").checked = v.mode === "follow";
+        panel.querySelector(".ctTrailLegend").classList.toggle("ctZoomedOut", v.scale < 16);
+        drawTrail(canvas, v, b.marked);
+    }
+
+    async function exportTrail(panel) {
+        const status = panel.querySelector('[role="status"]');
+        const markers = panel.querySelector(".ctMarkers").checked;
+        if (!trail.size || (!markers && !terrain.size)) {
+            status.textContent = "Waiting for map scenery.";
+            return;
+        }
+        try {
+            const b = trailExtent();
+            const scale = Math.min(terrainPixels, 4096 / Math.max(b.cols, b.rows));
+            const canvas = document.createElement("canvas");
+            canvas.width = Math.ceil(b.cols * scale);
+            canvas.height = Math.ceil(b.rows * scale);
+            drawTrail(canvas, { x: b.x, y: b.y, scale }, markers ? b.marked : null);
+            const blob = await new Promise(resolve => canvas.toBlob(resolve, "image/png"));
+            const link = document.createElement("a");
+            link.href = URL.createObjectURL(blob);
+            link.download = `christmas-town-${markers ? "trail" : "scenery"}.png`;
+            link.click();
+            setTimeout(() => URL.revokeObjectURL(link.href), 30000);
+            status.textContent = "";
+        } catch {
+            status.textContent = "The browser couldn't export this map.";
+        }
+    }
+
+    function drawTrail(canvas, { x, y, scale }, marked) {
+        const ctx = canvas.getContext("2d");
+        const { width, height } = canvas;
+        ctx.fillStyle = "#0a1725";
+        ctx.fillRect(0, 0, width, height);
+        const originX = width / 2 - x * scale;
+        const originY = height / 2 + y * scale;
         function draw({ x, y }, size, color) {
             ctx.fillStyle = color;
             ctx.fillRect(originX + x * scale - size / 2, originY - y * scale - size / 2, size, size);
@@ -831,14 +977,9 @@
             const bottom = edge(originY + (row + chunkTiles) * scale);
             ctx.drawImage(image, left, top, right - left, bottom - top);
         }
+        if (!marked) return;
         for (const point of trail.values()) draw(point, Math.max(2, scale - 2), terrain.size ? "#147fdb99" : "#4188bf");
-        for (const point of marked) {
-            draw(point, Math.max(12, scale - 2), "#ffd166");
-            const row = document.createElement("p");
-            const name = point.event.replace(/^game(?=[A-Z])/, "").replace(/([a-z])([A-Z])/g, "$1 $2");
-            row.textContent = `${name} · ${point.x}, ${point.y}`;
-            events.append(row);
-        }
+        for (const point of marked) draw(point, Math.max(12, scale - 2), "#ffd166");
         if (playerPosition) {
             const size = Math.max(8, scale * 0.55);
             if (terrain.size) draw(playerPosition, size + 3, "#0a1725");
@@ -855,9 +996,6 @@
                 });
             }
         }
-        panel.querySelector(".ctTrailLegend").classList.toggle("ctZoomedOut", scale < 16);
-        stats.textContent = `${trail.size} visited · ${marked.length} event tile${marked.length === 1 ? "" : "s"}`;
-        if (!marked.length) events.textContent = "No events recorded on this map yet.";
     }
 
     function handleMinigame(body, data) {
@@ -1558,6 +1696,11 @@
 .ctTrail.ctSide .ctTrailBody { position:absolute; top:-30px; left:calc(100% + 12px); width:320px; box-sizing:border-box; }
 .ctTrailBody { display:flex; flex-wrap:wrap; align-items:center; gap:12px; padding:8px; margin-top:5px; background:#142334; color:#f6fafc; border-radius:7px; }
 .ctTrail canvas { flex:1 1 220px; width:100%; min-width:0; max-width:304px; background:#0a1725; border-radius:5px; }
+.ctTrail canvas { cursor:grab; touch-action:none; }
+.ctTrail canvas:active { cursor:grabbing; }
+.ctViewTools { display:flex; align-items:center; flex-wrap:wrap; gap:5px; margin:6px 0; }
+.ctViewTools button { cursor:pointer; color:#fff; background:#29455e; border:1px solid #507390; border-radius:5px; min-width:30px; padding:5px 8px; font:bold 12px/18px sans-serif; }
+.ctViewTools button:hover, .ctViewTools button:focus-visible { background:#376790; }
 .ctTrailBody > div { flex:1 1 220px; min-width:0; }
 .ctTrailBody label { display:inline-flex; gap:4px; margin-left:6px; cursor:pointer; }
 .ctTrailLegend { display:flex; flex-wrap:wrap; gap:2px 9px; font-size:12px; }

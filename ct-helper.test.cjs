@@ -228,6 +228,7 @@ test('trail uses reported steps and events, ignores walking and resets on map ch
     await stats('3 visited · 0 event tiles');
     await move(178, { type: 'speed' }, { type: 'gameSnowball' });
     await stats('4 visited · 1 event tile');
+    await page.getByRole('button', { name: 'Fit map' }).click();
     await move(179, { type: 'speed' });
     await page.waitForFunction(() => {
         const ctx = document.querySelector('.ctTrail canvas').getContext('2d');
@@ -320,6 +321,8 @@ test('trail stays beside the game when possible and follows movement without cov
     assert.equal(await page.innerText('.ctTrailEvents p'), 'Hangman · 50, 10');
     const follow = page.getByLabel('Follow me');
     const blocked = page.getByText('Blocked', { exact: true });
+    assert.equal(await follow.isChecked(), true);
+    await follow.uncheck();
     assert.equal(await blocked.isVisible(), false);
     await follow.check();
     assert.equal(await blocked.isVisible(), true);
@@ -340,6 +343,104 @@ test('trail stays beside the game when possible and follows movement without cov
     await toggle.click();
     assert.equal(await panel.isVisible(), false);
     assert.equal(await page.evaluate(() => clones), 3);
+});
+
+test('minimap drag, wheel, keyboard and reset change only the view and resume following at default zoom', async t => {
+    const page = await setup(t);
+    await page.evaluate(() => {
+        document.querySelector('#christmastownroot').innerHTML = '<div class="appCTContainer"></div>';
+        window.walk = x => send('move', { mapData: { position: { x, y: 0 } } });
+        return send('initMap', { mapData: { position: { x: 0, y: 0 }, steps: [
+            { position: { x: -2, y: 0 } }, { position: { x: -4, y: 0 } }
+        ] } });
+    });
+    await page.click('.ctTrail summary');
+    const canvas = page.locator('.ctTrail canvas');
+    const follow = page.getByLabel('Follow me');
+    const sample = (x, y = 150) => canvas.evaluate((el, [x, y]) =>
+        Array.from(el.getContext('2d').getImageData(x, y, 1, 1).data).slice(0, 3), [x, y]);
+    const white = [255, 255, 255], blue = [65, 136, 191], empty = [10, 23, 37];
+    await page.waitForFunction(() => document.querySelector('.ctTrailStats')?.textContent.startsWith('3 visited'));
+    assert.equal(await follow.isChecked(), true);
+    assert.deepEqual(await sample(240), white);
+    assert.deepEqual(await sample(120), blue);
+    await page.getByRole('button', { name: 'Zoom in' }).click();
+    assert.deepEqual(await sample(90), blue);
+    assert.deepEqual(await sample(120), empty);
+    await page.getByRole('button', { name: 'Zoom out' }).click();
+    assert.deepEqual(await sample(120), blue);
+    const r = await canvas.boundingBox();
+    const cx = r.x + r.width / 2, cy = r.y + r.height / 2;
+    await page.mouse.move(cx, cy);
+    await page.mouse.down();
+    await page.mouse.move(cx + r.width / 8, cy - r.height / 10, { steps: 4 });
+    await page.mouse.up();
+    assert.equal(await follow.isChecked(), false);
+    assert.deepEqual(await sample(300, 120), white);
+    await page.evaluate(() => walk(1));
+    await page.waitForFunction(() => document.querySelector('.ctTrailStats').textContent.startsWith('4 visited'));
+    assert.deepEqual(await sample(330, 120), white);
+    await canvas.press('ArrowRight');
+    assert.deepEqual(await sample(290, 120), white);
+    await page.getByRole('button', { name: 'Reset view' }).click();
+    assert.equal(await follow.isChecked(), true);
+    assert.deepEqual(await sample(240), white);
+    assert.deepEqual(await sample(90), blue);
+    await page.mouse.move(cx - r.width / 8, cy);
+    await page.mouse.wheel(0, -160);
+    await page.waitForFunction(() => !document.querySelector('.ctFollow').checked);
+    assert.deepEqual(await sample(270), white);
+    await canvas.press('Home');
+    await page.evaluate(() => walk(2));
+    await page.waitForFunction(() => document.querySelector('.ctTrailStats').textContent.startsWith('5 visited'));
+    assert.deepEqual(await sample(240), white);
+    assert.deepEqual(await sample(60), blue);
+    assert.equal(await page.evaluate(() => clones), 3);
+});
+
+test('full-map PNG downloads include or omit all markers independently of the current view', async t => {
+    const page = await setup(t);
+    await page.evaluate(async () => {
+        document.querySelector('#christmastownroot').innerHTML = `<div class="appCTContainer"><div class="map-overview">
+            <div class="objects-layer"><div class="ct-object" style="left:-150px;top:-150px;width:330px;height:330px">
+                <img></div></div></div></div>`;
+        const img = document.querySelector('.ct-object img');
+        img.src = 'data:image/svg+xml,' + encodeURIComponent(
+            '<svg xmlns="http://www.w3.org/2000/svg" width="30" height="30"><rect width="30" height="30" fill="#008000"/></svg>');
+        await img.decode();
+        await send('initMap', { mapData: { position: { x: 0, y: 0 }, trigger: { type: 'gate' } } });
+    });
+    await page.click('.ctTrail summary');
+    await page.waitForFunction(() => document.querySelector('.ctTrail canvas').getContext('2d').getImageData(140, 60, 1, 1).data[1] === 128);
+    await page.evaluate(() => send('move', { mapData: { position: { x: 1, y: 0 }, currentBlocking: { top: true } } }));
+    await page.waitForFunction(() => document.querySelector('.ctTrailStats').textContent.startsWith('2 visited'));
+    await page.getByRole('button', { name: 'Zoom in' }).click();
+    await page.locator('.ctTrail canvas').press('ArrowRight');
+    const snapshot = () => page.locator('.ctTrail canvas').evaluate(el => el.toDataURL());
+    const before = await snapshot();
+    async function download() {
+        const [file] = await Promise.all([
+            page.waitForEvent('download'), page.getByRole('button', { name: 'Export PNG' }).click()
+        ]);
+        assert.match(file.suggestedFilename(), /\.png$/);
+        const bytes = readFileSync(await file.path());
+        assert.equal(bytes.toString('ascii', 1, 4), 'PNG');
+        return page.evaluate(async data => {
+            const img = new Image();
+            img.src = 'data:image/png;base64,' + data;
+            await img.decode();
+            const ctx = new OffscreenCanvas(img.width, img.height).getContext('2d');
+            ctx.drawImage(img, 0, 0);
+            const rgb = (x, y) => [...ctx.getImageData(x, y, 1, 1).data].slice(0, 3);
+            return [img.width, img.height, rgb(8, 8), rgb(88, 88), rgb(104, 88), rgb(104, 82)];
+        }, bytes.toString('base64'));
+    }
+    const green = [0, 128, 0];
+    assert.deepEqual(await download(), [192, 176, green, [255, 209, 102], [255, 255, 255], [255, 120, 107]]);
+    await page.getByLabel('Include markers').uncheck();
+    assert.deepEqual(await download(), [192, 176, green, green, green, green]);
+    assert.equal(await snapshot(), before);
+    assert.equal(await page.evaluate(() => clones), 2);
 });
 
 test('minimap stitches loaded scenery across chunk boundaries without inventing visits or events', async t => {
@@ -389,6 +490,7 @@ test('minimap stitches loaded scenery across chunk boundaries without inventing 
     });
     await page.click('.ctTrail summary');
     // The original west edge is retained, and the new east edge and overlap are blue.
+    await page.getByRole('button', { name: 'Fit map' }).click();
     await colorAt(69, 28, '255,0,0');
     await colorAt(240, 28, '0,0,255');
     await colorAt(411, 272, '0,0,255');
@@ -412,6 +514,8 @@ test('minimap stitches loaded scenery across chunk boundaries without inventing 
         await sprite(-1, -5, 11, '#0000ff');
         await send('initMap', { mapData: { map: { id: 'one' }, position: { x: 4, y: 0 } } });
     });
+    await page.waitForFunction(() => document.querySelector('.ctFollow').checked);
+    await page.getByRole('button', { name: 'Fit map' }).click();
     await colorAt(69, 28, '255,0,0');
     await colorAt(411, 272, '0,0,255');
     assert.equal(await page.innerText('.ctTrailStats'), '2 visited · 1 event tile');
@@ -422,6 +526,7 @@ test('minimap stitches loaded scenery across chunk boundaries without inventing 
         return send('initMap', { mapData: { map: { id: 'one' }, position: { x: 4, y: 0 } } });
     });
     await page.click('.ctTrail summary');
+    await page.getByRole('button', { name: 'Fit map' }).click();
     await colorAt(69, 28, '255,0,0');
     await colorAt(411, 272, '0,0,255');
 });
