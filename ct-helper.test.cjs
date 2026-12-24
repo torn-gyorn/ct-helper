@@ -777,6 +777,59 @@ test('Hangman narrows repeated letters, accepts other guesses and follows the ob
     assert.equal(await page.locator('.ctHelperGameBox').count(), 0);
 });
 
+test('Hangman filters the live alphabet, highlights the next key and keeps the native controls in place', async t => {
+    const page = await setupHangman(t);
+    await page.evaluate(async () => {
+        await startWord([7]);
+        window.mountKeys = () => {
+            const board = document.querySelector('.ct-wrap');
+            board.innerHTML = `<ul class="word___xyz"><li>A</li></ul><ul class="alphabet___xyz">${
+                [...'ABCDEFGHIJKLMNOPQRSTUVWXYZ'].map(c => `<li>${c}<div class="cross-letter___xyz"></div></li>`).join('')
+            }</ul>`;
+            for (const key of board.querySelectorAll('.alphabet___xyz li')) {
+                key.onclick = () => { window.clicked = key.textContent; };
+            }
+        };
+        mountKeys();
+    });
+    const keys = page.locator('.alphabet___xyz li');
+    const key = c => keys.filter({ hasText: c });
+    const suggested = page.locator('li[data-ct-hangman="next"]');
+    const showAll = page.getByLabel('Show all untried');
+    assert.equal(await suggested.innerText(), 'A');
+    assert.equal(await suggested.evaluate(el => getComputedStyle(el).backgroundColor), 'rgb(255, 218, 98)');
+    assert.equal(await key('Z').isVisible(), false);
+    const before = await key('G').boundingBox();
+    await suggested.click();
+    assert.equal(await page.evaluate(() => window.clicked), 'A');
+    await page.evaluate(() => guess('a', [1, 4], 0));
+    assert.equal(await suggested.innerText(), 'G');
+    assert.deepEqual(await suggested.boundingBox(), before);
+    assert.equal(await key('A').isVisible(), false);
+    assert.equal(await page.locator('.word___xyz li').isVisible(), true);
+    await page.evaluate(() => guess('g', [2], 0));
+    assert.equal(await suggested.innerText(), 'P');
+    const visible = () => keys.evaluateAll(nodes => nodes.filter(n => getComputedStyle(n).visibility === 'visible')
+        .map(n => n.textContent).join(''));
+    assert.equal(await visible(), 'ENPT');
+    await showAll.check();
+    assert.equal(await visible(), 'BCDEFHIJKLMNOPQRSTUVWXYZ');
+    await page.evaluate(() => guess('z', [], 1));
+    assert.equal(await showAll.isChecked(), true);
+    assert.equal(await key('Z').isVisible(), false);
+    await showAll.uncheck();
+    await page.evaluate(() => mountKeys());
+    assert.equal(await suggested.innerText(), 'P');
+    assert.equal(await visible(), 'ENPT');
+    await page.evaluate(() => guess('p', [], 2));
+    assert.equal(await visible(), 'BCDEFHIJKLMNOQRSTUVWXY');
+    assert.equal(await suggested.innerText(), 'E');
+    await page.evaluate(() => guess('e', [], 6));
+    assert.equal(await page.locator('[data-ct-hangman]').count(), 0);
+    assert.equal(await visible(), 'ABCDEFGHIJKLMNOPQRSTUVWXYZ');
+    assert.equal(await page.evaluate(() => clones), 6);
+});
+
 test('Hangman adapts to the last life even when the possible words are unchanged', async t => {
     const page = await setupHangman(t);
     await page.evaluate(() => startWord([3]));

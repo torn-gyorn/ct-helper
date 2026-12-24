@@ -30,7 +30,9 @@ Returning to a map restores its scenery, steps, events and teleport links separa
 
 ## Hangman
 
-**Try** highlights the suggested next letter. The helper uses the word lengths, exact letter positions and misses reported by Torn. It compares the five most promising letters and looks ahead at how each possible result would narrow the list, taking your remaining lives into account. You can choose any letter in Torn. The helper never submits guesses.
+The suggested letter appears beside **Try** and in gold on Torn's alphabet. Guessed letters and letters absent from every remaining match disappear. The other keys stay in place. Select **Show all untried** to reveal every unused letter. This happens automatically if the word list runs out of matches.
+
+The helper uses the word lengths, exact letter positions and misses reported by Torn. It compares the five most promising letters and looks ahead at how each possible result would narrow the list, taking your remaining lives into account. The helper never submits guesses.
 
 The count beside the suggestion shows how many matching entries contain that letter. **Only match** means one entry in the helper's built-in list fits. Torn may use other words. If none match, the helper shows the revealed pattern and suggests common letters you haven't tried.
 

@@ -1,7 +1,7 @@
 // ==UserScript==
 // @name         Christmas Town Helper
 // @namespace    hardy.ct.helper
-// @version      3.8.0
+// @version      3.8.1
 // @description  Live directions to Christmas Town finds, combination chest suggestions, prize tracking and minigame helpers.
 // @author       Hardy [2131687] — Changes made by Gyorn
 // @match        https://www.torn.com/christmas_town.php*
@@ -276,7 +276,7 @@
         if (!lengths.length || !lengths.every(n => Number.isInteger(n) && n > 0 && n <= 64)) return;
         const pattern = lengths.map(n => "_".repeat(n)).join(" ");
         hangman = {
-            pattern: [...pattern], used: new Set(), mistakes: 0,
+            pattern: [...pattern], used: new Set(), mistakes: 0, showAll: false,
             list: wordList.filter(word => word.replace(/[a-z]/g, "_") === pattern).map(word => word.toUpperCase())
         };
         gameHelper.state = "Hangman";
@@ -364,6 +364,21 @@
         return best;
     }
 
+    function updateHangmanBoard() {
+        // Keep Torn's alphabet in place so the click targets never shift.
+        const keys = document.querySelectorAll('.ct-wrap ul[class^="alphabet"] > li');
+        const { used, possible, showAll, next } = hangman;
+        for (const key of keys) {
+            const letter = key.textContent.trim().toUpperCase();
+            if (!/^[A-Z]$/.test(letter)) continue;
+            const guessed = used.has(letter) || key.matches('[class*="wrong-letter"], [class*="correct-letter"]');
+            const hide = guessed || (!showAll && possible.size && !possible.has(letter));
+            if (hide) key.dataset.ctHangman = "hidden";
+            else if (letter === next) key.dataset.ctHangman = "next";
+            else delete key.dataset.ctHangman;
+        }
+    }
+
     function renderHangman() {
         if (!document.querySelector(".ct-wrap")) return;
         if (!document.querySelector(".ctHelperGameBox")) gameHelper.start();
@@ -393,11 +408,25 @@
         const lives = createElement("span", { class: left === 1 ? "ctHelperError" : "" });
         lives.textContent = `${left} ${left === 1 ? "life" : "lives"} left`;
         summary.append(label, other, lives);
+        hangman.next = next.textContent;
+        hangman.possible = new Set(choices.map(choice => choice.letter));
+        if (choices.length && choices.length + used.size < 26) {
+            const toggle = document.createElement("label");
+            const checkbox = createElement("input", { type: "checkbox" });
+            checkbox.checked = hangman.showAll;
+            checkbox.onchange = () => {
+                hangman.showAll = checkbox.checked;
+                updateHangmanBoard();
+            };
+            toggle.append(checkbox, " Show all untried");
+            summary.append(toggle);
+        }
         const matches = createElement("div", { class: "ctHangmanMatches" });
         matches.textContent = list.length ? `${list.length === 1 ? "Only match" : "Matches"}: ${list.join(", ")}`
             : `No match in the word list for ${pattern.join("")}.`;
         panel.append(summary, matches);
         content.replaceChildren(panel);
+        updateHangmanBoard();
     }
 
     const gameHelper = {
@@ -450,6 +479,7 @@
                 metadata.settings.games.wordFix = false;
             } else if (this.state === "Hangman") {
                 hangman = null;
+                for (const key of document.querySelectorAll("li[data-ct-hangman]")) delete key.dataset.ctHangman;
             }
             clearInterval(cdForTypingGame);
             clearTimeout(garlandStart);
@@ -1514,7 +1544,10 @@
             highlightNPC(root);
             placeMapGuide(root);
             if (chest && !document.querySelector(".ctHelperGameBox")) renderChest();
-            if (hangman && !document.querySelector(".ctHelperGameBox")) renderHangman();
+            if (hangman) {
+                if (!document.querySelector(".ctHelperGameBox")) renderHangman();
+                else updateHangmanBoard();
+            }
         }
         // Torn can replace map nodes after its fetch handler has already run.
         const observer = new MutationObserver(changes => {
@@ -1890,6 +1923,9 @@
 .hardyGameBoxContent { background-color: #f2f2f2; border: 1px solid #ccc; border-radius: 0 0 10px 10px; max-height: 150px; margin-bottom: 5px; padding: 10px; }
 .ctHangman { font:13px/1.5 sans-serif; color:#172431; }
 .ctHangmanSummary { display:flex; flex-wrap:wrap; align-items:center; gap:4px 14px; }
+.ctHangmanSummary label { display:inline-flex; align-items:center; gap:4px; cursor:pointer; }
+.ct-wrap li[data-ct-hangman="hidden"] { visibility:hidden !important; pointer-events:none !important; }
+.ct-wrap li[data-ct-hangman="next"] { background:#ffda62 !important; color:#142334 !important; text-shadow:none !important; font-weight:bold; box-shadow:inset 0 0 0 2px #fff1b8; border-radius:5px; }
 .ctHangmanNext { display:inline-block; text-align:center; min-width:30px; background:#216657; color:white; font:bold 19px/30px monospace; border-radius:5px; }
 .ctHangmanMatches { margin-top:5px; overflow-wrap:anywhere; }
 .hardyCTBox { background-color: #f2f2f2; border: 1px solid #ccc; border-radius: 10px; margin-bottom: 5px; }
