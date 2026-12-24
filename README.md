@@ -45,7 +45,7 @@ The helper starts with three observed pins at `(193, -459)`, `(212, -441)` and `
 
 ## Word Fixer
 
-Grab the **cyan letter** under the **DRAG** arrow and drop it in the **gold slot**. The arrow disappears when you start dragging, and the gold slot stays in place as the letters slide. The helper shows the answer, the two positions counted from the left, and the minimum number of drags remaining for this word. It recalculates after each drop, including moves you choose yourself. When several moves are equally good, it favors shorter mouse travel from your last drop.
+Grab the **gold letter** under the **DRAG** arrow and drop it in the **cyan slot**. The arrow disappears when you start dragging, and the cyan slot stays in place as the letters slide. The helper shows the answer, the two positions counted from the left, and the minimum number of drags remaining for this word. It recalculates after each drop, including moves you choose yourself. When several moves are equally good, it favors shorter mouse travel from your last drop.
 
 Press **F** to focus the suggested letter while the board is active. Torn's keyboard instructions list **Space** to pick up or drop, **arrow keys** to move, and **Esc** to cancel. The helper never moves a letter or sends an answer. It matches the scrambled letters against the built-in word list and waits for a matching board before highlighting tiles.
 

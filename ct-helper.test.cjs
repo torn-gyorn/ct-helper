@@ -954,7 +954,7 @@ test('Word Fixer solves the eight recorded boards in 24 manual drags, with no ex
     await page.waitForSelector('.ctHelperGameBox', { state: 'detached' });
 });
 
-test('Word Fixer points to the cyan letter and keeps the gold destination fixed while dragging', async t => {
+test('Word Fixer points to the gold letter and keeps the cyan destination fixed while dragging', async t => {
     const page = await setupWordFixer(t);
     await page.addStyleTag({ content: `
         .game-board___test { position: relative; height: 120px; }
@@ -970,8 +970,9 @@ test('Word Fixer points to the cyan letter and keeps the gold destination fixed 
     await slot.waitFor();
     const before = await slot.boundingBox();
     assert.deepEqual(await drop.boundingBox(), before);
-    assert.equal(await color(pick), 'rgb(69, 227, 255)');
-    assert.equal(await color(drop), 'rgb(255, 218, 98)');
+    assert.equal(await color(pick), 'rgb(255, 218, 98)');
+    assert.equal(await color(drop), 'rgb(69, 227, 255)');
+    assert.equal(await pick.evaluate(n => getComputedStyle(n, '::after').color), await color(pick));
     assert.equal(await color(page.locator('.ctFixPick')), await color(pick));
     assert.equal(await color(page.locator('.ctFixDrop')), await color(drop));
     assert.equal(await arrow(pick), '"DRAG"');
@@ -984,7 +985,7 @@ test('Word Fixer points to the cyan letter and keeps the gold destination fixed 
     assert.notDeepEqual(await drop.boundingBox(), before);
     assert.deepEqual(await slot.boundingBox(), before);
     assert.equal(await color(drop), 'rgb(255, 255, 255)');
-    assert.equal(await color(slot), 'rgb(255, 218, 98)');
+    assert.equal(await color(slot), 'rgb(69, 227, 255)');
     assert.equal(await arrow(pick), 'none');
 });
 

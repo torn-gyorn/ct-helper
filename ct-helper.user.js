@@ -1,7 +1,7 @@
 // ==UserScript==
 // @name         Christmas Town Helper
 // @namespace    hardy.ct.helper
-// @version      3.10.2
+// @version      3.10.3
 // @description  Live directions to Christmas Town finds, combination chest suggestions, prize tracking and minigame helpers.
 // @author       Hardy [2131687] — Changes made by Gyorn
 // @match        https://www.torn.com/christmas_town.php*
@@ -525,7 +525,7 @@
         const drop = createElement("b", { class: "ctFixDrop" });
         drop.textContent = `#${to + 1}`;
         hint.append("Drag ", pick, " to ", drop, ` · ${count} drag${count === 1 ? "" : "s"} left`);
-        hint.title = "F focuses the cyan letter. Drag it to the gold slot.";
+        hint.title = "F focuses the gold letter. Drag it to the cyan slot.";
     }
 
     function focusWordTile(event) {
@@ -2364,16 +2364,16 @@
 .ctFixHint b { padding:3px 6px; border-radius:4px; color:#142334; }
 .ctFixPanel:has(.ctFixPick)::after { content:"F to focus"; margin-left:auto; font-size:12px; opacity:.85; }
 @media (max-width:540px), (pointer:coarse) { .ctFixPanel:has(.ctFixPick)::after { display:none; } }
-.ctFixPick { background:#45e3ff; }
-.ctFixDrop { background:#ffda62; }
-.ct-wrap li[data-ct-fix="pick"] { position:relative; background:#45e3ff !important; color:#09273b !important; border-color:#09273b !important; text-shadow:none !important; box-shadow:0 0 0 2px #45e3ff; }
+.ctFixPick { background:#ffda62; }
+.ctFixDrop { background:#45e3ff; }
+.ct-wrap li[data-ct-fix="pick"] { position:relative; background:#ffda62 !important; color:#142334 !important; border-color:#142334 !important; text-shadow:none !important; box-shadow:0 0 0 2px #ffda62; }
 .ct-wrap ul:not(:has([aria-pressed=true])) > li[data-ct-fix="drop"],
-.ct-wrap li[data-ct-fix="slot"] { background:#ffda62 !important; color:#142334 !important; border-color:#142334 !important; text-shadow:none !important; }
-.ct-wrap li[data-ct-fix="slot"] { box-shadow:0 0 0 2px #142334, 0 0 0 4px #ffda62; }
-/* Point at the letter to pick up. During a drag only the fixed gold target stays marked. */
+.ct-wrap li[data-ct-fix="slot"] { background:#45e3ff !important; color:#09273b !important; border-color:#09273b !important; text-shadow:none !important; }
+.ct-wrap li[data-ct-fix="slot"] { box-shadow:0 0 0 2px #09273b, 0 0 0 4px #45e3ff; }
+/* Point at the letter to pick up. During a drag only the fixed target stays marked. */
 .ct-wrap ul:not(:has([aria-pressed=true])) > li[data-ct-fix="pick"]::after {
     content:"DRAG"; position:absolute; z-index:2; pointer-events:none; left:50%; bottom:calc(100% + 5px);
-    transform:translateX(-50%); width:48px; padding-bottom:11px; background:#09273b; color:#45e3ff;
+    transform:translateX(-50%); width:48px; padding-bottom:11px; background:#09273b; color:#ffda62;
     font:bold 13px/23px sans-serif; text-align:center; letter-spacing:.4px; border-radius:5px 5px 0 0;
     clip-path:polygon(0 0,100% 0,100% 23px,72% 23px,50% 100%,28% 23px,0 23px);
 }
