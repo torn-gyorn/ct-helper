@@ -43,7 +43,8 @@ function mockPage({ storage, prefs }) {
 }
 
 async function setup(t, { hash = '', storage = {}, prefs, head = '', diagnose = false } = {}) {
-    const page = await browser.newPage();
+    const context = await browser.newContext();
+    const page = await context.newPage();
     page.setDefaultTimeout(3000);
     const errors = [];
     page.on('pageerror', err => errors.push(err.message));
@@ -51,7 +52,7 @@ async function setup(t, { hash = '', storage = {}, prefs, head = '', diagnose = 
         if (msg.type() === 'warning' && msg.text().includes('could not process')) errors.push(msg.text());
     });
     t.after(async () => {
-        await page.close();
+        await context.close();
         assert.deepEqual(errors, []);
     });
     // No traffic leaves the test browser, including image and audio requests.
@@ -306,6 +307,126 @@ test('default events need a description; saved visits, real landmarks and game n
     assert.equal(old.blocked[0], true);
     await page.evaluate(() => enter('town'));
     await check();
+});
+
+test('quest tiles persist by map across resets and new tabs without treating old locations as current visits', async t => {
+    const page = await setup(t, { head: `<script>
+        window.enter = id => send('initMap', { mapData: { map: { id }, position: { x: 0, y: -3 } } });
+        window.step = (x, trigger, cellEvent) => send('move', { mapData: { position: { x, y: -3 }, trigger, cellEvent } });
+        document.addEventListener('DOMContentLoaded', () => {
+            document.querySelector('#christmastownroot').innerHTML = '<div class="appCTContainer"><div class="ct-wrap"></div></div>';
+        });
+        enter('one');
+    </script>` });
+    await page.waitForSelector('.ctTrail summary');
+    await page.evaluate(async () => {
+        await step(1, { type: 'default', message: '<b>Crystal</b> 1/5' });
+        await step(2, { type: 'setVariable' });
+        await step(3, null, { type: 'default', message: 'Crystal collected' });
+        await step(4, { type: 'default', message: 'You still need 3/5.' });
+        await step(5, { type: 'Item', message: 'Collected 1/5', item: {} });
+        await step(6, { type: 'default', message: 'Gift collected' });
+        await step(7, null, { type: 'gameCombinationChest', message: 'Found 2/4' });
+        await step(8, { type: 'default', message: 'You already collected this one.' });
+        await step(9, { type: 'gameHangman', message: 'You have found 3/5 letters.' });
+    });
+    await page.click('.ctTrail summary');
+    const count = text => page.waitForFunction(t => document.querySelector('.ctQuestCount')?.textContent === t, text);
+    await count('2/3 checked locally');
+    const pins = page.locator('.ctQuestRows button:first-of-type');
+    assert.deepEqual(await pins.allTextContents(), ['Crystal 1/5 · 1, -3', 'Crystal collected · 3, -3', 'Story trigger · 2, -3']);
+    await page.getByRole('button', { name: 'Clear checks' }).click();
+    await count('0/3 checked locally');
+    await page.evaluate(() => step(3, { type: 'default', message: 'Crystal 1 of 5' }));
+    await count('1/3 checked locally');
+    assert.equal(await pins.nth(1).innerText(), 'Crystal 1 of 5 · 3, -3');
+    await page.evaluate(() => enter('two'));
+    await count('0/0 checked locally');
+    const fresh = await page.context().newPage();
+    // This page starts with empty session storage and the same local storage.
+    await fresh.route('**/*', r => r.fulfill({ contentType: 'text/html', body:
+        '<!doctype html><div id="christmastownroot"><div class="appCTContainer"><div class="ct-wrap"></div></div></div>' }));
+    await fresh.addInitScript({ content: `(${mockPage})({storage:{}});\n${source}` });
+    await fresh.goto(pageUrl);
+    await fresh.evaluate(() => send('initMap', { mapData: { map: { id: 'one' }, position: { x: 0, y: -3 } } }));
+    await fresh.click('.ctTrail summary');
+    await fresh.waitForSelector('.ctQuestRows button');
+    assert.equal(await fresh.innerText('.ctQuestCount'), '1/3 checked locally');
+    assert.equal(await fresh.innerText('.ctQuestReport'), 'Last report from Torn: 1/5');
+    assert.equal(await fresh.innerText('.ctTrailStats'), '1 visited · 0 event tiles');
+    await fresh.click('.ctQuestRows button:first-of-type');
+    assert.equal(await fresh.innerText('.ctQuestRoute'), 'Straight line · 1, -3');
+    await fresh.getByRole('button', { name: 'Forget 1, -3' }).click();
+    assert.equal(await fresh.innerText('.ctQuestCount'), '1/2 checked locally');
+    assert.equal(await fresh.evaluate(() => clones), 1);
+    await fresh.close();
+});
+
+test('Rickmas distinguishes visible pins, silent story tiles and the reported component count', async t => {
+    const page = await setup(t);
+    await page.route('**/library/Gates/13.png', route => route.fulfill({ contentType: 'image/svg+xml',
+        body: '<svg xmlns="http://www.w3.org/2000/svg" width="26" height="31"><circle cx="10" cy="10" r="8"/></svg>' }));
+    await page.evaluate(async () => {
+        document.querySelector('#christmastownroot').innerHTML = `<div class="appCTContainer"><div class="ct-wrap">
+            <div class="map-overview"><div class="objects-layer"><div class="ct-object"
+                style="left:6390px;top:12600px;width:26px;height:31px"><img src="/library/Gates/13.png"></div></div></div>
+            </div></div>`;
+        await document.querySelector('.ct-object img').decode();
+        window.step = (y, message) => send('move', { mapData: { position: { x: 213, y }, trigger: { type: 'setVariable', message } } });
+        await send('initMap', { mapData: { map: { id: '61e05a61dfbf5c4f5d177792' }, position: { x: 213, y: -424 }, currentBlocking: { top: false } } });
+    });
+    await page.click('.ctTrail summary');
+    await page.waitForSelector('[data-spot="213,-421"]');
+    assert.match(await page.innerText('.ctQuestRows'), /Below blue pin\?/);
+    assert.equal(await page.innerText('.ctTrailStats'), '1 visited · 0 event tiles');
+    await page.click('[data-spot="213,-421"] button:first-of-type');
+    assert.equal(await page.innerText('.ctQuestRoute'), 'Next: 1 up · 213, -421 · Partial route');
+    await page.evaluate(async () => {
+        await step(-423, 'You walk north.');
+        await step(-422, 'You walk north.');
+        await step(-421, "You've obtained the Zeta Ray Emitter!\n\nZeta Ray Emitter: A portable, high-powered projector of zeta radiation used to cut through the fabric of space-time.\n\nYou have found 2 / 5 components.");
+    });
+    await page.waitForFunction(() => document.querySelector('.ctQuestCount').textContent === '1/3 checked locally');
+    assert.equal(await page.innerText('.ctQuestReport'), 'Last report from Torn: 2/5');
+    assert.equal(await page.innerText('[data-spot="213,-421"] button:first-of-type'), 'Zeta Ray Emitter · 213, -421');
+    await page.click('.ctClearChecks');
+    assert.equal(await page.innerText('.ctQuestReport'), '');
+    assert.equal(await page.innerText('.ctQuestCount'), '0/3 checked locally');
+    assert.equal(await page.evaluate(() => clones), 4);
+});
+
+test('Explore follows reported exits around obstacles and manual quest pins are reversible', async t => {
+    const page = await setup(t);
+    await page.setViewportSize({ width: 360, height: 800 });
+    await page.evaluate(async () => {
+        sessionStorage.setItem('ctHelperTrail:town', JSON.stringify([{ x: -1, y: 1, event: 'setVariable' }]));
+        document.querySelector('#christmastownroot').innerHTML = '<div class="appCTContainer"><div class="ct-wrap"></div></div>';
+        window.walk = (y, currentBlocking) => send('move', { mapData: { position: { x: 0, y }, currentBlocking } });
+        await send('initMap', { mapData: { map: { id: 'town' }, position: { x: 0, y: 1 }, currentBlocking: { right: false, bottom: false } } });
+        await walk(0, { top: false, rightTop: true });
+    });
+    await page.click('.ctTrail summary');
+    await page.waitForSelector('.ctQuestRows button');
+    assert.equal(await page.innerText('.ctQuestCount'), '0/1 checked locally');
+    await page.getByRole('button', { name: 'Explore', exact: true }).click();
+    assert.equal(await page.innerText('.ctQuestRoute'), 'Next: 1 up · 1, 1');
+    assert.equal(await page.locator('.ctMapGuide').evaluate(el => el.style.getPropertyValue('--ct-angle')), '0rad');
+    await page.evaluate(() => walk(1, { right: false, bottom: false }));
+    await page.waitForFunction(() => document.querySelector('.ctQuestRoute').textContent === 'Next: 1 right · 1, 1');
+    await page.getByRole('button', { name: 'Stop exploring' }).click();
+    assert.equal(await page.locator('.ctMapGuide').count(), 0);
+    await page.getByLabel('Quest tile label').fill('<b>Key</b>');
+    await page.getByRole('button', { name: 'Save here' }).click();
+    assert.equal(await page.locator('.ctQuestRows b').count(), 0);
+    assert.equal(await page.innerText('.ctQuestCount'), '1/2 checked locally');
+    await page.getByLabel('Checked at 0, 1').uncheck();
+    await page.getByRole('button', { name: '<b>Key</b> · 0, 1' }).click();
+    assert.equal(await page.innerText('.ctQuestRoute'), 'Arrived · 0, 1');
+    await page.evaluate(() => walk(0, { top: false, rightTop: true }));
+    await page.waitForFunction(() => document.querySelector('.ctQuestRoute').textContent === 'Next: 1 up · 0, 1');
+    assert.equal(await page.innerText('.ctQuestCount'), '0/2 checked locally');
+    assert.equal(await page.evaluate(() => clones), 4);
+    assert.ok(await page.evaluate(() => document.documentElement.scrollWidth <= innerWidth));
 });
 
 test('compact bonuses recover from a late install and defer to fresh inventory', async t => {

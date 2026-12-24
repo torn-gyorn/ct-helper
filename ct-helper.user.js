@@ -1,7 +1,7 @@
 // ==UserScript==
 // @name         Christmas Town Helper
 // @namespace    hardy.ct.helper
-// @version      3.8.1
+// @version      3.9.0
 // @description  Live directions to Christmas Town finds, combination chest suggestions, prize tracking and minigame helpers.
 // @author       Hardy [2131687] — Changes made by Gyorn
 // @match        https://www.torn.com/christmas_town.php*
@@ -26,6 +26,11 @@
     let latestMap = 0;
     let latestInventory = 0;
     const trail = new Map();
+    let questSpots = new Map();
+    let questReport = "";
+    let latestQuestReport = 0;
+    const seenPins = new Set();
+    let questTarget, questRoute, questSaveFailed = false;
     let teleports = [];
     const maps = new Map();
     let terrain = new Map();
@@ -586,6 +591,12 @@
                 // A move can finish before initMap. Keep those steps on the new map.
                 saveTrail();
                 trail.clear();
+                questSpots = new Map();
+                questReport = "";
+                seenPins.clear();
+                questTarget = null;
+                questRoute = null;
+                questSaveFailed = false;
                 teleports = [];
                 terrain = new Map();
                 terrainBounds = null;
@@ -671,7 +682,7 @@
     function handleMap(map, id, action, previous, requested) {
         // Late responses can still contain finds, but must not rewind the map.
         recordPrizes(map.cellEvent?.prizes, map.trigger);
-        if (id >= trailStart) trackTrail(map, action);
+        if (id >= trailStart) trackTrail(map, action, id);
         // Inventory is usually sent with initMap only. A faster move can arrive first.
         if (id > latestInventory) readBonuses(map.inventory, id);
         if (id >= trailStart && id > latestMap) {
@@ -772,7 +783,80 @@
         }
     }
 
-    function trackTrail(map, action) {
+    // Save locations independently of the tab's trail. Checks are local notes;
+    // Torn can reset a quest without notifying the page.
+    function saveQuestSpots() {
+        if (!trailMapId) return;
+        try {
+            const record = { report: questReport, spots: [...questSpots.values()] };
+            localStorage.setItem(`ctHelperQuests:${trailMapId}`, JSON.stringify(record));
+            questSaveFailed = false;
+        } catch { questSaveFailed = true; }
+    }
+
+    function restoreQuestSpots() {
+        // A move may have arrived before initMap identified the map.
+        const pending = questSpots;
+        questSpots = new Map();
+        try {
+            const raw = localStorage.getItem(`ctHelperQuests:${trailMapId}`);
+            const saved = JSON.parse(raw ?? '{"spots":[]}');
+            if (!Array.isArray(saved.spots)) throw Error();
+            if (!questReport && typeof saved.report === "string") questReport = saved.report;
+            for (const spot of saved.spots) {
+                if (!validPosition(spot) || typeof spot.label !== "string") continue;
+                questSpots.set(`${spot.x},${spot.y}`, spot);
+            }
+            // Import story triggers from the current tab on first upgrade.
+            if (raw == null) {
+                for (const [key, { x, y, event }] of trail) {
+                    if (event === "setVariable") questSpots.set(key, { x, y, label: "Story trigger", checked: false });
+                }
+                if (questSpots.size) saveQuestSpots();
+            }
+        } catch { questSaveFailed = true; }
+        for (const [key, spot] of pending) {
+            const prior = questSpots.get(key);
+            if (!prior || spot.manual || (spot.checked && !prior.manual)) questSpots.set(key, spot);
+            else if (spot.checked) prior.checked = true;
+        }
+        if (pending.size) saveQuestSpots();
+    }
+
+    function saveQuestSpot({ x, y }, label, manual = false, checked = true) {
+        const key = `${x},${y}`;
+        const prior = questSpots.get(key);
+        if (prior && !checked) return;
+        const spot = { x, y, label: label.slice(0, 120), manual, checked };
+        if (!manual && prior?.manual) {
+            spot.label = prior.label;
+            spot.manual = true;
+        }
+        questSpots.set(key, spot);
+        saveQuestSpots();
+    }
+
+    function collectionMessage(event) {
+        if (!event || event.item || event.prizes?.length || event.gameType ||
+            /gift|chest|^(?:items?|tornItems|findItem)|loot|prize|teleport|^game/i.test(event.type)) return;
+        for (const value of [event.message, event.description, event.title]) {
+            if (typeof value !== "string") continue;
+            const text = value.replace(/<[^>]*>|&nbsp;/gi, " ").replace(/\s+/g, " ").trim();
+            if (/gift|chest|prize coupon|\b(?:not|nothing|still need|left to find|already|haven['’]t)\b/i.test(text)) continue;
+            const count = text.match(/\b(\d{1,3})\s*(?:\/|of)\s*(\d{1,3})\b/i);
+            const pickup = text.match(/\byou(?:['’]ve| have)? (?:obtained|picked up|found) (?:the |an? )?([^!.\n]+)[!.]/i);
+            if (count && +count[1] > 0 && +count[1] <= +count[2]) {
+                if (!pickup && /\b(?:remaining|need to|must|requires?)\b/i.test(text)) continue;
+                const label = pickup && !/\d/.test(pickup[1]) ? pickup[1] : text;
+                return { label, report: `${count[1]}/${count[2]}` };
+            }
+            if (!count && (pickup || /\bcollected\b|\byou (?:have )?(?:found|picked up)\b/i.test(text))) {
+                return { label: pickup?.[1] ?? text };
+            }
+        }
+    }
+
+    function trackTrail(map, action, id) {
         if (action === "initMap") {
             trailMapId = map.map?.id;
             if (trailMapId) {
@@ -784,6 +868,7 @@
                         }
                     }
                 } catch { /* An unreadable trail must not stop live tracking. */ }
+                restoreQuestSpots();
                 try {
                     const links = maps.get(trailMapId)?.teleports ?? JSON.parse(sessionStorage.getItem(`ctHelperTeleports:${trailMapId}`));
                     if (Array.isArray(links)) teleports = links.filter(t => validPosition(t?.from) && validPosition(t?.to));
@@ -795,6 +880,18 @@
             }
         }
         const { cellEvent, trigger } = map;
+        if (validPosition(map.position)) {
+            const message = collectionMessage(cellEvent) ?? collectionMessage(trigger);
+            if (message) {
+                if (message.report && id > latestQuestReport) {
+                    latestQuestReport = id;
+                    questReport = message.report;
+                }
+                saveQuestSpot(map.position, message.label);
+            } else if (cellEvent?.type === "setVariable" || trigger?.type === "setVariable") {
+                saveQuestSpot(map.position, "Story trigger", false, false);
+            }
+        }
         const event = [cellEvent?.gameType, cellEvent?.type, !trigger?.item && trigger?.type].find(isLandmark)
             ?? describeDefault(cellEvent) ?? describeDefault(trigger);
         markTile(map.position, event, map.currentBlocking);
@@ -884,6 +981,16 @@
             const dx = col - left, dy = row - top;
             if (!(dx < 11 && dy < 11 && dx + w > 0 && dy + h > 0)) continue;
             if (!img.complete) return; // The capturing load listener retries.
+            // Rickmas uses a visible blue pin one square north of some
+            // component encounters. Treat this as a clue, never as a visit.
+            if (trailMapId === "61e05a61dfbf5c4f5d177792" && img.naturalWidth &&
+                /\/library\/Gates\/13\.png(?:[?#]|$)/.test(img.src) && Number.isInteger(col) && Number.isInteger(row)) {
+                const key = `${col},${-row - 1}`;
+                if (!seenPins.has(key)) {
+                    seenPins.add(key);
+                    saveQuestSpot({ x: col, y: -row - 1 }, "Below blue pin?", false, false);
+                }
+            }
             if (img.naturalWidth) sprites.push({ img, dx, dy, w, h, upper: node.classList.contains("top-level") });
         }
         // Composite whole sprites in paint order, including those spanning the
@@ -921,6 +1028,130 @@
         return true;
     }
 
+    // Breadth-first search over exits Torn has reported open. A route to a
+    // new tile is a suggestion for exploration, never a predicted event.
+    function findQuestRoute() {
+        if (!questTarget || !validPosition(playerPosition)) return;
+        const target = questSpots.get(questTarget);
+        const { x, y } = playerPosition;
+        const route = (goal, first, steps) => {
+            const dx = first.x - x, dy = first.y - y;
+            return { goal, dx, dy, distance: Math.hypot(dx, dy), steps };
+        };
+        if (target && !distance(target, playerPosition)) return route(target, target, 0);
+        const start = trail.get(`${x},${y}`);
+        const queue = start ? [{ point: start, steps: 0 }] : [];
+        const seen = new Set([start]);
+        let approach, closest = target && Math.hypot(target.x - x, target.y - y);
+        for (const { point, first, steps } of queue) {
+            for (let i = 0; i < directions.length; i++) {
+                if (point.blocked?.[i] !== false) continue;
+                const nx = point.x + Math.round(Math.sin(i * Math.PI / 4));
+                const ny = point.y + Math.round(Math.cos(i * Math.PI / 4));
+                const key = `${nx},${ny}`;
+                const next = trail.get(key);
+                if (key === questTarget || (!target && !next)) {
+                    const goal = { x: nx, y: ny };
+                    return route(goal, first || goal, steps + 1);
+                }
+                // A visible clue may be just beyond the explored paths. Follow
+                // the trail to its closest open exit before showing a bearing.
+                if (target && !next) {
+                    const gap = Math.hypot(target.x - nx, target.y - ny);
+                    if (gap < closest) {
+                        closest = gap;
+                        approach = route(target, first || { x: nx, y: ny }, steps + 1);
+                        approach.partial = true;
+                    }
+                }
+                if (next && !seen.has(next)) {
+                    seen.add(next);
+                    queue.push({ point: next, first: first || next, steps: steps + 1 });
+                }
+            }
+        }
+        if (target) return approach ?? route(target, target, null);
+    }
+
+    function bindQuestControls(panel) {
+        const box = panel.querySelector(".ctQuests");
+        const name = box.querySelector("input");
+        name.addEventListener("keydown", e => e.stopPropagation());
+        name.addEventListener("keyup", e => e.stopPropagation());
+        box.querySelector(".ctSaveSpot").onclick = () => {
+            if (!validPosition(playerPosition)) return;
+            const { x, y } = playerPosition;
+            const label = name.value.trim() || questSpots.get(`${x},${y}`)?.label || trail.get(`${x},${y}`)?.event || "Saved tile";
+            saveQuestSpot(playerPosition, label, true);
+            name.value = "";
+            renderMap();
+        };
+        box.querySelector(".ctClearChecks").onclick = () => {
+            for (const spot of questSpots.values()) spot.checked = false;
+            questReport = "";
+            saveQuestSpots();
+            renderMap();
+        };
+        box.querySelector(".ctExplore").onclick = () => {
+            questTarget = questTarget === "search" ? null : "search";
+            renderMap();
+        };
+        box.querySelector(".ctQuestRows").onclick = e => {
+            const key = e.target.closest("[data-spot]")?.dataset.spot;
+            if (!questSpots.has(key)) return;
+            if (e.target.matches("input")) {
+                questSpots.get(key).checked = e.target.checked;
+                saveQuestSpots();
+            } else if (e.target.matches(".ctForgetSpot")) {
+                if (questTarget === key) questTarget = null;
+                questSpots.delete(key);
+                saveQuestSpots();
+            } else if (e.target.matches("button")) {
+                questTarget = questTarget === key ? null : key;
+            } else return;
+            renderMap();
+        };
+    }
+
+    function renderQuests(panel) {
+        const box = panel.querySelector(".ctQuests");
+        const rows = box.querySelector(".ctQuestRows");
+        const search = box.querySelector(".ctExplore");
+        search.setAttribute("aria-pressed", String(questTarget === "search"));
+        search.textContent = questTarget === "search" ? "Stop exploring" : "Explore";
+        const info = box.querySelector(".ctQuestRoute");
+        if (questRoute) {
+            const { goal, steps } = questRoute;
+            const mode = steps == null ? "Straight line" : steps === 0 ? "Arrived" : `Next: ${directionText(questRoute)}`;
+            info.textContent = `${mode} · ${goal.x}, ${goal.y}` + (questRoute.partial ? " · Partial route" : "");
+        } else info.textContent = questTarget ? "No known open path to an unvisited tile." : "";
+        const checks = [...questSpots.values()].filter(spot => spot.checked).length;
+        box.querySelector(".ctQuestCount").textContent = `${checks}/${questSpots.size} checked locally` +
+            (questSaveFailed || !trailMapId ? " · Not saved" : "");
+        box.querySelector(".ctQuestReport").textContent = questReport ? `Last report from Torn: ${questReport}` : "";
+        box.querySelector(".ctClearChecks").disabled = !checks && !questReport;
+        // Only rebuild when the checklist changes, keeping focus while walking.
+        const version = JSON.stringify([questTarget, ...questSpots.values()]);
+        if (rows.questVersion === version) return;
+        rows.questVersion = version;
+        const scroll = rows.scrollTop;
+        rows.replaceChildren();
+        const priority = ([, spot]) => spot.label === "Story trigger" && !spot.manual ? 1 : 0;
+        for (const [key, { label, x, y, checked }] of [...questSpots].sort((a, b) => priority(a) - priority(b))) {
+            const row = createElement("div", { "data-spot": key });
+            const check = createElement("input", { type: "checkbox", "aria-label": `Checked at ${x}, ${y}` });
+            check.checked = checked;
+            const pin = createElement("button", { type: "button", "aria-pressed": String(questTarget === key),
+                title: "Toggle directions to this tile" });
+            pin.textContent = `${label} · ${x}, ${y}`;
+            const forget = createElement("button", { type: "button", class: "ctForgetSpot", "aria-label": `Forget ${x}, ${y}` });
+            forget.textContent = "×";
+            row.append(check, pin, forget);
+            rows.append(row);
+        }
+        rows.scrollTop = scroll;
+    }
+
     function addTrailPanel(box) {
         const panel = createElement("details", { class: "ctTrail" });
         panel.innerHTML = `<summary>Trail map</summary>
@@ -936,6 +1167,20 @@
                         <button type="button">Reset view</button>
                     </div>
                     <p class="ctTrailLegend"><span>You</span><span>Visited</span><span>Past event</span><span>Open</span><span>Blocked</span></p>
+                    <div class="ctQuests">
+                        <strong>Quest tiles</strong> · <span class="ctQuestCount"></span>
+                        <div class="ctQuestReport"></div>
+                        <div class="ctQuestTools">
+                            <input type="text" placeholder="Optional label" aria-label="Quest tile label" maxlength="80">
+                            <button type="button" class="ctSaveSpot">Save here</button>
+                        </div>
+                        <div class="ctQuestTools">
+                            <button type="button" class="ctExplore" title="Guide me to the nearest unvisited tile">Explore</button>
+                            <button type="button" class="ctClearChecks" title="Clear local checks and keep locations">Clear checks</button>
+                        </div>
+                        <div class="ctQuestRoute"></div>
+                        <div class="ctQuestRows"></div>
+                    </div>
                     <div class="ctTeleports" hidden>
                         <strong>Teleports</strong> · Select to trace on map
                         <div class="ctLinks"></div>
@@ -950,6 +1195,7 @@
             </div>`;
         panel.addEventListener("toggle", () => renderTrail(panel));
         bindTrailControls(panel);
+        bindQuestControls(panel);
         box.querySelector(".hardyCTContent").append(panel);
     }
 
@@ -1049,6 +1295,12 @@
             maxX = Math.max(maxX, from.x, to.x);
             maxY = Math.max(maxY, from.y, to.y);
         }
+        for (const { x, y } of questSpots.values()) {
+            minX = Math.min(minX, x);
+            minY = Math.min(minY, y);
+            maxX = Math.max(maxX, x);
+            maxY = Math.max(maxY, y);
+        }
         return { minX, maxX, minY, maxY, marked, x: (minX + maxX) / 2, y: (minY + maxY) / 2,
             cols: maxX - minX + 1, rows: maxY - minY + 1 };
     }
@@ -1114,6 +1366,7 @@
         const canvas = panel.querySelector("canvas");
         const events = panel.querySelector(".ctTrailEvents");
         events.replaceChildren();
+        renderQuests(panel);
         renderLinks(panel);
         const stats = panel.querySelector(".ctTrailStats");
         if (!trail.size) {
@@ -1207,6 +1460,11 @@
         if (!marked) return;
         for (const point of trail.values()) draw(point, Math.max(2, scale - 2), terrain.size ? "#147fdb99" : "#4188bf");
         for (const point of marked) draw(point, Math.max(12, scale - 2), "#ffd166");
+        for (const spot of questSpots.values()) {
+            draw(spot, Math.max(10, scale - 2), "#ff83cb");
+            if (spot.checked) draw(spot, Math.max(5, scale * .65), "#142334");
+        }
+        if (questRoute && canvas.isConnected) draw(questRoute.goal, Math.max(8, scale * .55), "#ffe245");
         const playerSize = Math.max(8, scale * 0.55);
         if (playerPosition && terrain.size) draw(playerPosition, playerSize + 3, "#0a1725");
         // Keep direction markers inside their source tile. Hide them at low zoom.
@@ -1449,6 +1707,8 @@
             pinnedTarget = null;
             guideTarget = targets.sort((a, b) => a.distance - b.distance)[0];
         }
+        questRoute = findQuestRoute();
+        if (questRoute) guideTarget = questRoute;
         placeMapGuide(document.querySelector("#christmastownroot"));
         function showList(selector, title, list) {
             const node = box.querySelector(selector);
@@ -1476,6 +1736,7 @@
                 details.append(name, coordinates, direction);
                 line.append(arrow, details);
                 line.addEventListener("click", () => {
+                    questTarget = null;
                     pinnedTarget = key === pinnedTarget ? null : key;
                     renderMap();
                 });
@@ -1952,9 +2213,20 @@
 .ctTrail canvas { cursor:grab; touch-action:none; }
 .ctTrail canvas:active { cursor:grabbing; }
 .ctViewTools { display:flex; align-items:center; flex-wrap:wrap; gap:5px; margin:6px 0; }
-.ctViewTools button { cursor:pointer; color:#fff; background:#29455e; border:1px solid #507390; border-radius:5px; min-width:30px; padding:5px 8px; font:bold 12px/18px sans-serif; }
-.ctViewTools button:hover, .ctViewTools button:focus-visible { background:#376790; }
-.ctViewTools button[aria-pressed=true] { background:#216657; border-color:#91efd2; }
+.ctViewTools button, .ctQuests button { cursor:pointer; color:#fff; background:#29455e; border:1px solid #507390; border-radius:5px; min-width:30px; padding:5px 8px; font:bold 12px/18px sans-serif; }
+.ctTrail button:hover, .ctTrail button:focus-visible { background:#376790; }
+.ctViewTools button[aria-pressed=true], .ctQuests button[aria-pressed=true] { background:#216657; border-color:#91efd2; }
+.ctQuests { margin:6px 0; border-block:1px solid #395069; padding:5px 0; font:12px/18px sans-serif; }
+.ctQuests strong::before { content:""; display:inline-block; width:9px; height:9px; background:#ff83cb; margin-right:4px; }
+.ctQuestTools { display:flex; gap:5px; margin-top:4px; }
+.ctQuestTools > * { flex:auto; min-width:0; }
+.ctQuestTools input { width:45%; padding:3px 5px; background:#0a1725; color:white; border:1px solid #507390; border-radius:5px; }
+.ctQuests button:disabled { opacity:.55; cursor:default; }
+.ctQuestRoute { color:#ffe245; }
+.ctQuestRows { max-height:122px; overflow:auto; }
+.ctQuestRows > div { display:flex; align-items:center; gap:4px; margin-top:4px; }
+.ctQuestRows button:first-of-type { flex:1; text-align:left; overflow-wrap:anywhere; font-weight:normal; }
+.ctQuestRows input { cursor:pointer; accent-color:#ff83cb; }
 .ctTeleports { margin-top:8px; font-size:12px; color:#cbdcea; }
 .ctLinks { overflow:auto; max-height:100px; margin-top:3px; }
 .ctLinks button { display:flex; align-items:center; gap:7px; text-align:left; width:100%; padding:4px; cursor:pointer; border:1px solid transparent; border-radius:5px; background:#0a1725; color:white; font:12px/16px monospace; }

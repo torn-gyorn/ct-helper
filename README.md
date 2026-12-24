@@ -28,6 +28,15 @@ Only steps and events Torn reports count toward the trail. Seeing a tile doesn't
 
 Returning to a map restores its scenery, steps, events and teleport links separately from other maps. The helper keeps up to 32 MiB of scenery per map and saves a snapshot in this tab's session storage when space permits. If storage is unavailable, maps stay in memory until reload.
 
+## Quest tiles
+
+Open **Trail map** to see the pink quest markers. The helper saves locations separately for each map in this browser's local storage. It recognizes collection messages such as “2 / 5 components” and marks the tile checked. **Last report from Torn** shows the last count seen, which can go stale after a reset. The checklist counts your local notes only.
+
+- **Explore** points the yellow arrow along a shortest known open path to an unvisited tile. It updates as you walk. Unvisited tiles may contain nothing. The helper doesn't move your character.
+- Select a saved location to get directions. **Partial route** follows known paths toward the closest open exit to unexplored tiles near your goal. **Straight line** shows a bearing when no closer route is known. Select the same location again to stop. Selecting nearby loot also stops quest directions.
+- **Save here** records your current tile with an optional label. Use the checkboxes to correct the list, **×** to forget a location, or **Clear checks** to start another run with the same locations. None of these actions change Torn's progress.
+- **Story trigger** marks a tile where Torn reported a story change without a clear pickup message. On Rickmas Torn, **Below blue pin?** marks a possible interaction one tile south of a visible blue pin. These clues start unchecked. The helper cannot see every hidden event in advance.
+
 ## Hangman
 
 The suggested letter appears beside **Try** and in gold on Torn's alphabet. Guessed letters and letters absent from every remaining match disappear. The other keys stay in place. Select **Show all untried** to reveal every unused letter. This happens automatically if the word list runs out of matches.
