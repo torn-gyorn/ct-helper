@@ -1,7 +1,7 @@
 // ==UserScript==
 // @name         Christmas Town Helper
 // @namespace    hardy.ct.helper
-// @version      3.7.0
+// @version      3.8.0
 // @description  Live directions to Christmas Town finds, combination chest suggestions, prize tracking and minigame helpers.
 // @author       Hardy [2131687] — Changes made by Gyorn
 // @match        https://www.torn.com/christmas_town.php*
@@ -17,7 +17,7 @@
 (function () {
     'use strict';
 
-    const metadata = { "cache": { "spawn_rate": 0, "speed_rate": 0, "hangman": { "list": [], "chars": [], "len": false } }, "settings": { "games": { "wordFix": false } } };
+    const metadata = { "cache": { "spawn_rate": 0, "speed_rate": 0 }, "settings": { "games": { "wordFix": false } } };
     let nearby = [];
     let playerPosition;
     let pinnedTarget;
@@ -270,6 +270,136 @@
         container.replaceChildren(panel);
     }
 
+    let hangman;
+
+    function startHangman(lengths) {
+        if (!lengths.length || !lengths.every(n => Number.isInteger(n) && n > 0 && n <= 64)) return;
+        const pattern = lengths.map(n => "_".repeat(n)).join(" ");
+        hangman = {
+            pattern: [...pattern], used: new Set(), mistakes: 0,
+            list: wordList.filter(word => word.replace(/[a-z]/g, "_") === pattern).map(word => word.toUpperCase())
+        };
+        gameHelper.state = "Hangman";
+        gameHelper.start();
+        renderHangman();
+    }
+
+    // Torn reports every occurrence, indexing spaces in phrases as well.
+    function letterPositions(word, letter) {
+        const positions = [];
+        for (let i = 0; i < word.length; i++) if (word[i] === letter) positions.push(i);
+        return positions.join(",");
+    }
+
+    function updateHangman(body, data) {
+        if (data.board || data.mistakes >= 6 || data.message?.startsWith("Congratulations") || body?.action === "leave") {
+            gameHelper.stop();
+            return;
+        }
+        const raw = body?.result?.character;
+        if (typeof raw !== "string" || !/^[a-z]$/i.test(raw) || !Array.isArray(data.positions)) return;
+        const letter = raw.toUpperCase();
+        const { used, pattern } = hangman;
+        const positions = [...new Set(data.positions)].sort((a, b) => a - b);
+        if (used.has(letter) || positions.some(i => !Number.isInteger(i) || pattern[i] !== "_")) return;
+        used.add(letter);
+        for (const i of positions) pattern[i] = letter;
+        hangman.mistakes = Number.isInteger(data.mistakes) ? Math.max(hangman.mistakes, data.mistakes)
+            : hangman.mistakes + Number(!positions.length);
+        if (!pattern.includes("_") || hangman.mistakes >= 6) return gameHelper.stop();
+        const feedback = positions.join(",");
+        hangman.list = hangman.list.filter(word => letterPositions(word, letter) === feedback);
+        renderHangman();
+    }
+
+    function hangmanChoices(words, used) {
+        const choices = [];
+        for (const letter of new Set(words.join(""))) {
+            if (letter === " " || used?.has(letter)) continue;
+            const groups = new Map();
+            for (const word of words) {
+                const key = letterPositions(word, letter);
+                if (!groups.has(key)) groups.set(key, []);
+                groups.get(key).push(word);
+            }
+            // In simulated turns, already revealed letters and other identical
+            // hits cannot distinguish words or cost a mistake.
+            if (!used && groups.size === 1) continue;
+            const misses = groups.get("")?.length ?? 0;
+            let spread = 0;
+            for (const group of groups.values()) spread += group.length ** 2;
+            choices.push({ letter, groups, misses, spread });
+        }
+        // For equal hit rates, prefer smaller expected groups after the reveal.
+        return choices.sort((a, b) => a.misses - b.misses || a.spread - b.spread);
+    }
+
+    // Search the five most promising letters per turn. First minimize losses
+    // with the remaining lives, then worst-case misses, then total misses.
+    function bestHangmanChoice(choices, left, memo) {
+        let best;
+        for (const choice of choices.slice(0, 5)) {
+            let lost = 0, worst = 0, total = choice.misses;
+            for (const [pattern, group] of choice.groups) {
+                const miss = pattern === "" ? 1 : 0;
+                const remaining = left - miss;
+                if (!remaining) lost += group.length;
+                let branch = miss;
+                if (remaining && group.length > 1 && choice.groups.size > 1) {
+                    const key = remaining + ":" + group.join(",");
+                    if (!memo.has(key)) memo.set(key, bestHangmanChoice(hangmanChoices(group), remaining, memo));
+                    const next = memo.get(key);
+                    lost += next.lost;
+                    total += next.total;
+                    branch += next.worst;
+                }
+                worst = Math.max(worst, branch);
+            }
+            if (!best || lost < best.lost || (lost === best.lost &&
+                (worst < best.worst || (worst === best.worst && total < best.total)))) {
+                best = { choice, lost, worst, total };
+            }
+            if (!choice.misses) break; // Free information or a known letter.
+        }
+        return best;
+    }
+
+    function renderHangman() {
+        if (!document.querySelector(".ct-wrap")) return;
+        if (!document.querySelector(".ctHelperGameBox")) gameHelper.start();
+        const content = document.querySelector(".ctHelperGameBox .hardyGameBoxContent");
+        const { list, used, mistakes, pattern } = hangman;
+        const left = 6 - mistakes;
+        const choices = hangmanChoices(list, used);
+        const best = bestHangmanChoice(choices, left, new Map())?.choice;
+        const panel = createElement("div", { class: "ctHangman", "aria-live": "polite" });
+        const next = createElement("strong", { class: "ctHangmanNext" });
+        const other = document.createElement("span");
+        if (best) {
+            next.textContent = best.letter;
+            const hits = list.length - best.misses;
+            other.textContent = list.length === 1 ? "In the only match" : `In ${hits}/${list.length} matches`;
+            const alternatives = choices.filter(c => c !== best).slice(0, 4);
+            if (alternatives.length) other.textContent += " · Also: " + alternatives.map(c => c.letter).join(" ");
+        } else {
+            const common = [..."ETAOINSHRDLUCMFPGWYBVKXJQZ"].filter(c => !used.has(c));
+            next.textContent = common.shift() ?? "–";
+            other.textContent = "Common letters only: " + common.slice(0, 4).join(" ");
+        }
+        const summary = createElement("div", { class: "ctHangmanSummary" });
+        const label = document.createElement("b");
+        label.textContent = "Try ";
+        label.append(next);
+        const lives = createElement("span", { class: left === 1 ? "ctHelperError" : "" });
+        lives.textContent = `${left} ${left === 1 ? "life" : "lives"} left`;
+        summary.append(label, other, lives);
+        const matches = createElement("div", { class: "ctHangmanMatches" });
+        matches.textContent = list.length ? `${list.length === 1 ? "Only match" : "Matches"}: ${list.join(", ")}`
+            : `No match in the word list for ${pattern.join("")}.`;
+        panel.append(summary, matches);
+        content.replaceChildren(panel);
+    }
+
     const gameHelper = {
         "state": "Inactive",
         "html": "",
@@ -319,9 +449,7 @@
             if (this.state === "Word Fixer") {
                 metadata.settings.games.wordFix = false;
             } else if (this.state === "Hangman") {
-                metadata.cache.hangman.len = false;
-                metadata.cache.hangman.list = [];
-                metadata.cache.hangman.chars = [];
+                hangman = null;
             }
             clearInterval(cdForTypingGame);
             clearTimeout(garlandStart);
@@ -329,76 +457,6 @@
             for (const tile of document.querySelectorAll("[ct_garland_clicks]")) tile.removeAttribute("ct_garland_clicks");
             this.state = "Inactive";
             this.html = "";
-        },
-        "hangman_charLength": function () {
-            const lengthList = metadata.cache.hangman.len;
-            if (lengthList.length > 1) {
-                const numOfWords = lengthList.length;
-                let termLength = 0;
-                for (const length of lengthList) {
-                    termLength += length;
-                }
-                termLength += numOfWords - 1;
-                const array = [];
-                for (const word of wordList) {
-                    if (word.length === termLength) {
-                        const wordSplit = word.split(" ");
-                        if (wordSplit.length === numOfWords) {
-                            let isValid = true;
-                            for (let index = 0; index < numOfWords; index++) {
-                                if (wordSplit[index].length !== lengthList[index]) {
-                                    isValid = false;
-                                    break;
-                                }
-                            }
-                            if (isValid) {
-                                array.push(word.toUpperCase());
-                            }
-                        }
-                    }
-                }
-                metadata.cache.hangman.list = array;
-            } else {
-                const len = lengthList[0];
-                const array = [];
-                for (const word of wordList) {
-                    if (word.length === len && !word.split(" ")[1]) {
-                        array.push(word.toUpperCase());
-                    }
-                }
-                metadata.cache.hangman.list = array;
-            }
-            this.hangman_suggestion();
-        },
-        "hangman_suggestion": function () {
-            const obj = {};
-            const list = metadata.cache.hangman.list;
-            for (const word of list) {
-                const letters = getUniqueLetter(word.replace(/\s/g, "").split(""));
-                for (const letter of letters) {
-                    if (obj[letter]) {
-                        obj[letter] += 1;
-                    } else {
-                        obj[letter] = 1;
-                    }
-                }
-            }
-            const sortable = [];
-            const list_len = list.length
-            for (const key in obj) {
-                sortable.push([key, obj[key], String(+((obj[key] / list_len) * 100).toFixed(2)) + "% chance"]);
-            }
-            sortable.sort(function (a, b) {
-                return b[1] - a[1];
-            });
-            const lettersArray = [];
-            const limit = Math.min(5, sortable.length);
-            for (let mkl = 0; mkl < limit; mkl++) {
-                const letter = sortable[mkl];
-                lettersArray.push(`${letter[0].toUpperCase()} <label class="helcostrDoesntLikeGreenCommas">(${letter[2]})</label>`);
-            }
-            this.html = `<p style="font-weight: bold; font-size: 16px; margin: 8px; text-align: center;">Possible Solutions</p><p class="ctHelperSuccess">${list.join('<label class="helcostrDoesntLikeGreenCommas">, </label>')}</p><p style="font-weight: bold; font-size: 16px; margin: 8px; text-align: center;">Suggested Letters</p><p class="ctHelperSuccess">${lettersArray.join('<label class="helcostrDoesntLikeGreenCommas">, </label>')}</p>`;
-            this.update();
         },
         'gameTypocalypseStart': function () {
             document.querySelector(".hardyGameBoxContent").addEventListener("click", (e) => {
@@ -706,12 +764,28 @@
                 for (const step of map.steps) markTile(step?.position);
             }
         }
-        const event = [map.cellEvent?.gameType, map.cellEvent?.type, !map.trigger?.item && map.trigger?.type].find(isLandmark);
+        const { cellEvent, trigger } = map;
+        const event = [cellEvent?.gameType, cellEvent?.type, !trigger?.item && trigger?.type].find(isLandmark)
+            ?? describeDefault(cellEvent) ?? describeDefault(trigger);
         markTile(map.position, event, map.currentBlocking);
     }
 
     function isLandmark(type) {
-        return typeof type === "string" && type.trim() && !/gift|chest|teleport|^(speed|items?|tornItems|prizes?|loot|findItem)$/i.test(type.trim());
+        return typeof type === "string" && type.trim() && !/gift|chest|teleport|^(default|speed|items?|tornItems|prizes?|loot|findItem)$/i.test(type.trim());
+    }
+
+    function describeDefault(event) {
+        if (typeof event?.type !== "string" || event.type.trim().toLowerCase() !== "default") return;
+        if (event.item || event.prizes?.length) return;
+        for (const value of [event.title, event.description, event.message]) {
+            if (typeof value !== "string") continue;
+            const text = value.replace(/<[^>]*>|&nbsp;/gi, " ").replace(/\s+/g, " ").trim();
+            if (!isLandmark(text) || !/\p{L}/u.test(text)) continue;
+            if (/^(?:default(?: event)?|none|null|undefined|ok|success|event|n\/a)[.!]*$/i.test(text)) continue;
+            if (/^you (?:walk|move|step|can't move|cannot move)\b/i.test(text)) continue;
+            if (/^you (?:find|found|collect|receive)\b.*\b(?:items?|prizes?|loot|keys?)\b/i.test(text)) continue;
+            return text.length > 120 ? text.slice(0, 119) + "…" : text;
+        }
     }
 
     function markTile(position, event, blocking, restoring = false) {
@@ -1201,10 +1275,8 @@
                 gameHelper.state = "Word Fixer";
                 gameHelper.start();
             } else if (gameType === "gameHangman" && saved.checkbox.hangman === "yes" && Array.isArray(data.progress?.words)) {
-                gameHelper.state = "Hangman";
-                gameHelper.start();
-                metadata.cache.hangman.len = data.progress.words;
-                gameHelper.hangman_charLength();
+                startHangman(data.progress.words);
+                return;
             } else if (gameType === "gameTypocalypse" && saved.checkbox.typoGame === "yes") {
                 gameHelper.state = "Typocalypse";
                 gameHelper.start();
@@ -1218,20 +1290,8 @@
         if (gameHelper.state === "Word Fixer" && typeof data.progress?.word === "string") {
             metadata.settings.games.wordFix = data.progress.word;
             gameHelper.fixWord();
-        } else if (gameHelper.state === "Hangman") {
-            if (data.mistakes === 6 || data.message?.startsWith("Congratulations")) {
-                gameHelper.stop();
-                return;
-            }
-            if (typeof body?.result?.character !== "string" || !Array.isArray(data.positions)) return;
-            const letter = body.result.character.toUpperCase();
-            const hangman = metadata.cache.hangman;
-            hangman.chars.push(letter);
-            hangman.list = hangman.list.filter(word =>
-                data.positions.every(position => word[position] === letter) &&
-                countLetter(word, letter) === data.positions.length
-            );
-            gameHelper.hangman_suggestion();
+        } else if (hangman && body?.gameType === "gameHangman") {
+            updateHangman(body, data);
         }
     }
     ///////////////////functions/////////////////////
@@ -1454,6 +1514,7 @@
             highlightNPC(root);
             placeMapGuide(root);
             if (chest && !document.querySelector(".ctHelperGameBox")) renderChest();
+            if (hangman && !document.querySelector(".ctHelperGameBox")) renderHangman();
         }
         // Torn can replace map nodes after its fetch handler has already run.
         const observer = new MutationObserver(changes => {
@@ -1504,28 +1565,6 @@
                 npc.setAttribute("npctype", santa ? "santa" : "other");
             } else npc.removeAttribute("npctype");
         }
-    }
-    //For Hangman
-    function getUniqueLetter(argArray) {
-        const newArray = [];
-        const array = createUniqueArray(argArray);
-        for (const letter of array) {
-            if (metadata.cache.hangman.chars.indexOf(letter) === -1) {
-                newArray.push(letter);
-            }
-        }
-        return newArray;
-    }
-    function countLetter(string, letter) {
-        const array = string.split("");
-        const obj = {};
-        obj.count = 0;
-        for (const element of array) {
-            if (element === letter) {
-                obj.count += 1;
-            }
-        }
-        return obj.count;
     }
     /// pre-made functions
     function whenAvailable(selector, callback) {
@@ -1651,15 +1690,6 @@
         const array = word.toUpperCase().split("");
         array.sort();
         return array.join("");
-    }
-    function createUniqueArray(array) {
-        const newArray = [];
-        for (const element of array) {
-            if (newArray.indexOf(element) === -1) {
-                newArray.push(element);
-            }
-        }
-        return newArray;
     }
     //garland assemble utilities
 
@@ -1858,7 +1888,10 @@
         // General
         GM_addStyle(`.ct-user-wrap .user-map:before { display: none; }
 .hardyGameBoxContent { background-color: #f2f2f2; border: 1px solid #ccc; border-radius: 0 0 10px 10px; max-height: 150px; margin-bottom: 5px; padding: 10px; }
-.helcostrDoesntLikeGreenCommas { color: black; }
+.ctHangman { font:13px/1.5 sans-serif; color:#172431; }
+.ctHangmanSummary { display:flex; flex-wrap:wrap; align-items:center; gap:4px 14px; }
+.ctHangmanNext { display:inline-block; text-align:center; min-width:30px; background:#216657; color:white; font:bold 19px/30px monospace; border-radius:5px; }
+.ctHangmanMatches { margin-top:5px; overflow-wrap:anywhere; }
 .hardyCTBox { background-color: #f2f2f2; border: 1px solid #ccc; border-radius: 10px; margin-bottom: 5px; }
 .hardyCTBox p { margin: 2px 0; }
 .hardyCTHeader { background-color: #200505; color: #f2f2f2; padding: 6px; font-size: 1.5em; font-weight: bold; text-align: center; border-radius: 10px 10px 0 0; }
@@ -1906,7 +1939,7 @@ body.dark-mode .hardyCTHeader { background-color: #191919; }
 body.dark-mode .hardyCTBox { background-color: #333; border: 1px solid #444; }
 body.dark-mode .hardyCTContent { color: #ddd; }
 body.dark-mode .ctRecordLink { color: #f0f0f0; }
-body.dark-mode .helcostrDoesntLikeGreenCommas { color: white; }
+body.dark-mode .ctHangman { color:#f4f6fa; }
 body.dark-mode .hardyNearbyItems, body.dark-mode .hardyNearbyChests { background-color: #2c2c2c; border: 1px solid #555; color: #ddd; }
 body.dark-mode .ctHelperSuccess { color: lightgreen; }
 body.dark-mode .hardyGameBoxContent { background-color: #333; }

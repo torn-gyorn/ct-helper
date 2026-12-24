@@ -270,6 +270,44 @@ test('gift and chest markers are ignored in old trails and live finds, leaving l
     assert.equal(await page.evaluate(() => JSON.parse(localStorage.ctHelperFound).items[57]), 2);
 });
 
+test('default events need a description; saved visits, real landmarks and game names survive', async t => {
+    const page = await setup(t);
+    await page.evaluate(async () => {
+        document.querySelector('#christmastownroot').innerHTML = '<div class="appCTContainer"></div>';
+        sessionStorage.setItem('ctHelperTrail:town', JSON.stringify([
+            { x: 485, y: -3, event: 'default', blocked: [true] },
+            { x: 485, y: -2, event: 'gate' }
+        ]));
+        window.enter = id => send('initMap', { mapData: { map: { id }, position: { x: 485, y: -2 } } });
+        await enter('town');
+        const step = (y, trigger, cellEvent) => send('move', { mapData: { position: { x: 485, y }, trigger, cellEvent } });
+        await step(-2, { type: 'default' });
+        await step(-1, { type: ' Default ', message: ' <br> &nbsp; ' });
+        await step(0, { type: 'default', message: 'You walk north.' });
+        await step(1, { type: 'default', message: 'You find a gift' });
+        await step(2, { type: 'default', message: '<b>North Bridge</b>  is open.' });
+        await step(3, null, { type: 'default', title: 'Default', description: 'Ice rink' });
+        await step(4, { type: 'gate' }, { type: 'default', message: 'Other text' });
+        await step(5, { type: 'default', message: 'Other text' }, { gameType: 'gameHangman' });
+    });
+    await page.click('.ctTrail summary');
+    const check = async () => {
+        await page.waitForFunction(() => document.querySelector('.ctTrailStats').textContent === '9 visited · 5 event tiles');
+        assert.deepEqual(await page.locator('.ctTrailEvents p').allTextContents(), [
+            'gate · 485, -2', 'North Bridge is open. · 485, 2', 'Ice rink · 485, 3',
+            'gate · 485, 4', 'Hangman · 485, 5'
+        ]);
+    };
+    await check();
+    await page.evaluate(() => enter('elsewhere'));
+    await page.waitForFunction(() => document.querySelector('.ctTrailStats').textContent.startsWith('1 visited'));
+    const old = await page.evaluate(() => JSON.parse(sessionStorage['ctHelperTrail:town'])[0]);
+    assert.equal(old.event, '');
+    assert.equal(old.blocked[0], true);
+    await page.evaluate(() => enter('town'));
+    await check();
+});
+
 test('compact bonuses recover from a late install and defer to fresh inventory', async t => {
     const page = await setup(t);
     await page.setViewportSize({ width: 360, height: 740 });
@@ -684,6 +722,127 @@ test('minigame Request bodies, game cleanup and successful chest tracking', asyn
     await page.waitForFunction(() => JSON.parse(localStorage.ctHelperFound).items[10] === 2);
     assert.equal(await page.locator('.ctHelperGameBox').count(), 0);
     assert.deepEqual(await page.evaluate(() => JSON.parse(localStorage.ctHelperFound)), { items: { 10: 2 } });
+});
+
+async function setupHangman(t, prefs) {
+    const page = await setup(t, { prefs });
+    await page.evaluate(() => {
+        document.querySelector('#christmastownroot').innerHTML = '<div class="ct-wrap"></div>';
+        const play = async (action, data, character) => {
+            await send('miniGameAction', data, { body: JSON.stringify({
+                gameType: 'gameHangman', action, result: { character }
+            }) });
+            // Let the helper finish reading its independent copy of the response.
+            await new Promise(resolve => {
+                const channel = new MessageChannel();
+                channel.port1.onmessage = () => { channel.port1.close(); channel.port2.close(); resolve(); };
+                channel.port2.postMessage(null);
+            });
+        };
+        window.startWord = words => play('start', { progress: { words } });
+        window.guess = (letter, positions, mistakes, extra) => play('complete', { positions, mistakes, ...extra }, letter);
+    });
+    return page;
+}
+
+test('Hangman narrows repeated letters, accepts other guesses and follows the observed PAGEANT round', async t => {
+    const page = await setupHangman(t);
+    const next = page.locator('.ctHangmanNext');
+    const matches = page.locator('.ctHangmanMatches');
+    await page.evaluate(() => startWord([7]));
+    assert.equal(await next.innerText(), 'A');
+    await page.evaluate(() => guess('a', [4, 1], 0));
+    assert.equal(await matches.innerText(), 'Matches: PACKAGE, PAGEANT, WASSAIL');
+    assert.equal(await next.innerText(), 'G');
+    await page.evaluate(() => guess('g', [2], 0));
+    assert.equal(await matches.innerText(), 'Only match: PAGEANT');
+    await page.evaluate(async () => {
+        await startWord([7]);
+        let mistakes = 0;
+        for (const c of 'cfhkm') await guess(c, [], ++mistakes);
+    });
+    assert.match(await page.innerText('.ctHangmanSummary'), /1 life left/);
+    assert.equal(await matches.innerText(), 'Matches: PAGEANT, SWEATER, TIDINGS, WASSAIL');
+    await page.evaluate(() => guess('p', [0], 5));
+    assert.equal(await matches.innerText(), 'Only match: PAGEANT');
+    await page.evaluate(async () => {
+        await guess('a', [1, 4], 5);
+        await guess('a', [1, 4], 5);
+        await guess('g', [2], 5);
+        await guess('e', [3], 5);
+        await guess('n', [5], 5);
+    });
+    assert.equal(await next.innerText(), 'T');
+    await page.evaluate(() => guess('t', [6], 5, { board: {}, message: 'Congratulations!' }));
+    assert.equal(await page.locator('.ctHelperGameBox').count(), 0);
+});
+
+test('Hangman adapts to the last life even when the possible words are unchanged', async t => {
+    const page = await setupHangman(t);
+    await page.evaluate(() => startWord([3]));
+    const before = await page.innerText('.ctHangmanMatches');
+    assert.equal(await page.innerText('.ctHangmanNext'), 'I');
+    await page.evaluate(async () => {
+        let mistakes = 0;
+        for (const c of 'zqxkb') await guess(c, [], ++mistakes);
+    });
+    assert.equal(await page.innerText('.ctHangmanMatches'), before);
+    assert.equal(await page.innerText('.ctHangmanNext'), 'E');
+});
+
+test('Hangman tracks spaces, recovers after a remount, and offers untried letters without matches', async t => {
+    const page = await setupHangman(t);
+    await page.evaluate(async () => {
+        await startWord([5, 4]);
+        await guess('c', [0, 6], 0);
+        document.querySelector('#christmastownroot').replaceChildren();
+    });
+    await page.evaluate(() => {
+        document.querySelector('#christmastownroot').innerHTML = '<div class="ct-wrap"></div>';
+    });
+    assert.equal(await page.innerText('.ctHangmanMatches'), 'Only match: CANDY CANE');
+    await page.evaluate(() => guess('e', [], 1));
+    assert.match(await page.innerText('.ctHangmanMatches'), /No match in the word list for C____ C___/);
+    assert.equal(await page.innerText('.ctHangmanNext'), 'T');
+    await page.evaluate(() => guess('t', [], 2));
+    assert.equal(await page.innerText('.ctHangmanNext'), 'A');
+    await page.evaluate(() => guess('a', [], 6));
+    assert.equal(await page.locator('.ctHelperGameBox').count(), 0);
+    const disabled = await setupHangman(t, JSON.stringify({ checkbox: { hangman: 'no' } }));
+    await disabled.evaluate(() => startWord([7]));
+    assert.equal(await disabled.locator('.ctHelperGameBox').count(), 0);
+});
+
+test('following Hangman suggestions solves every built-in answer with at most three misses', async t => {
+    const page = await setupHangman(t);
+    const words = JSON.parse(source.match(/const wordList = (\[.*\]);/)[1]);
+    const result = await page.evaluate(async words => {
+        let total = 0, worst = 0, requests = 0;
+        for (const answer of words) {
+            await startWord(answer.split(' ').map(w => w.length));
+            requests++;
+            const used = new Set();
+            let misses = 0;
+            const target = answer.toUpperCase();
+            while ([...target].some(c => c !== ' ' && !used.has(c))) {
+                const letter = document.querySelector('.ctHangmanNext')?.textContent;
+                if (!letter || used.has(letter) || !document.querySelector('.ctHangmanMatches').textContent.includes(target)) {
+                    throw Error(`Invalid suggestion ${letter} for ${answer} after ${[...used]}`);
+                }
+                used.add(letter);
+                const positions = [...target].flatMap((c, i) => c === letter ? [i] : []);
+                if (!positions.length) misses++;
+                await guess(letter.toLowerCase(), positions, misses);
+                requests++;
+            }
+            total += misses;
+            worst = Math.max(worst, misses);
+        }
+        return { total, worst, requests, clones };
+    }, words);
+    assert.ok(result.worst <= 3);
+    assert.ok(result.total <= 99);
+    assert.equal(result.clones, result.requests);
 });
 
 test('finds keep quantities and safe names without the old catalog or price columns', async t => {

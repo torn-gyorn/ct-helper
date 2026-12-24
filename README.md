@@ -12,7 +12,7 @@ Select **Trail map** beside the bonuses. It opens beside the game when there's r
 
 The minimap stitches together the scenery from each 11 × 11 view as Torn loads it. You can see the surrounding terrain immediately. Players, NPCs and temporary loot stay off the background.
 
-North is up. White shows your position, blue shows visited tiles, and gold marks past events. The list gives the latest recorded event type and coordinates for each marked tile. Gift and chest finds still count in the Items Table, but leave no event markers.
+North is up. White shows your position, blue shows visited tiles, and gold marks past events. The list gives the latest recorded event and coordinates for each marked tile. Generic `default` events only appear when Torn supplies a useful title or description. Gift and chest finds still count in the Items Table, but leave no event markers.
 
 The minimap starts in **Follow me** mode. Small dots around each tile show the directions Torn last reported as open (mint) or blocked (red). Dots are hidden when the overview gets too crowded.
 
@@ -27,6 +27,12 @@ Each teleport gets a matching color and number at both ends. Select a row in **T
 Only steps and events Torn reports count toward the trail. Seeing a tile doesn't mark it visited or reveal hidden triggers. The helper skips routine walking messages and makes no extra game requests.
 
 Returning to a map restores its scenery, steps, events and teleport links separately from other maps. The helper keeps up to 32 MiB of scenery per map and saves a snapshot in this tab's session storage when space permits. If storage is unavailable, maps stay in memory until reload.
+
+## Hangman
+
+**Try** highlights the suggested next letter. The helper uses the word lengths, exact letter positions and misses reported by Torn. It compares the five most promising letters and looks ahead at how each possible result would narrow the list, taking your remaining lives into account. You can choose any letter in Torn. The helper never submits guesses.
+
+The count beside the suggestion shows how many matching entries contain that letter. **Only match** means one entry in the helper's built-in list fits. Torn may use other words. If none match, the helper shows the revealed pattern and suggests common letters you haven't tried.
 
 ## Combination chests
 
