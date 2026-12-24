@@ -1,7 +1,7 @@
 // ==UserScript==
 // @name         Christmas Town Helper
 // @namespace    hardy.ct.helper
-// @version      3.6.0
+// @version      3.7.0
 // @description  Live directions to Christmas Town finds, combination chest suggestions, prize tracking and minigame helpers.
 // @author       Hardy [2131687] — Changes made by Gyorn
 // @match        https://www.torn.com/christmas_town.php*
@@ -26,6 +26,7 @@
     let latestMap = 0;
     let latestInventory = 0;
     const trail = new Map();
+    let teleports = [];
     const maps = new Map();
     let terrain = new Map();
     let terrainBounds, terrainPending;
@@ -472,13 +473,14 @@
     function observeFetch() {
         const fetch = unsafeWindow.fetch;
         let sequence = 0;
+        let lastMapRequest = 0;
         function observe(input, init) {
             let action, body;
             try {
                 const url = new URL(input?.url ?? input, document.baseURI);
                 if (url.origin === location.origin && url.pathname === "/christmas_town.php") {
                     action = url.searchParams.get("q");
-                    if (action === "miniGameAction") {
+                    if (action === "miniGameAction" || action === "move") {
                         if (typeof init?.body === "string") body = JSON.parse(init.body);
                         else if (init?.body == null && input.body) body = input.clone().json().catch(() => null);
                     }
@@ -487,13 +489,16 @@
                 // An unreadable request body should not prevent recording prizes.
             }
             const result = fetch.apply(unsafeWindow, arguments);
-            if (!["move", "initMap", "miniGameAction", "openChest"].includes(action)) return result;
+            if (!["move", "teleport", "initMap", "miniGameAction", "openChest"].includes(action)) return result;
 
             const id = ++sequence;
+            const previous = lastMapRequest;
+            if (action === "initMap" || action === "move" || action === "teleport") lastMapRequest = id;
             if (action === "initMap") {
                 // A move can finish before initMap. Keep those steps on the new map.
                 saveTrail();
                 trail.clear();
+                teleports = [];
                 terrain = new Map();
                 terrainBounds = null;
                 trailView = { mode: "follow" };
@@ -512,7 +517,7 @@
                 } else if (action === "openChest") {
                     if (data.status === "success") recordPrizes(data.prizes);
                 } else if (data.mapData) {
-                    handleMap(data.mapData, id, action);
+                    handleMap(data.mapData, id, action, previous, await body);
                 }
             }, () => {}).catch(error => console.warn(`CT Helper: could not process ${action}`, error.name));
             return result;
@@ -575,19 +580,19 @@
         box.querySelector(".ctHelperSpeedRate").textContent = `Speed +${metadata.cache.speed_rate}%`;
     }
 
-    function handleMap(map, id, action) {
+    function handleMap(map, id, action, previous, requested) {
         // Late responses can still contain finds, but must not rewind the map.
         recordPrizes(map.cellEvent?.prizes, map.trigger);
         if (id >= trailStart) trackTrail(map, action);
         // Inventory is usually sent with initMap only. A faster move can arrive first.
         if (id > latestInventory) readBonuses(map.inventory, id);
         if (id >= trailStart && id > latestMap) {
+            // Never infer a link across a failed, skipped or out-of-order move.
+            const jumped = previous === latestMap && detectTeleport(map, action, requested);
             latestMap = id;
             if (gameHelper.state !== "Inactive") gameHelper.stop();
-            if (action === "initMap") {
-                pinnedTarget = null;
-                nearby = [];
-            }
+            if (action === "initMap") pinnedTarget = null;
+            if (action === "initMap" || jumped) nearby = [];
             playerPosition = map.position;
             scheduleTerrain();
             if (Array.isArray(map.items)) {
@@ -598,6 +603,41 @@
         renderMap();
     }
 
+    function validPosition(p) {
+        return Number.isSafeInteger(p?.x) && Number.isSafeInteger(p?.y);
+    }
+
+    function distance(a, b) {
+        return Math.max(Math.abs(a.x - b.x), Math.abs(a.y - b.y));
+    }
+
+    function detectTeleport(map, action, requested) {
+        const to = map.position;
+        if (action === "initMap" || !validPosition(playerPosition) || !validPosition(to)) return false;
+        if (map.map?.id && trailMapId && map.map.id !== trailMapId) return false;
+        const explicit = action === "teleport" || /teleport/i.test(map.trigger?.type) || /teleport/i.test(map.cellEvent?.type);
+        const delta = distance(playerPosition, to);
+        if (!delta) return false;
+        // A move requests the tile being entered. Teleports return a different
+        // landing tile. Ignore blocked moves, diagonal steps and ordinary walks.
+        const entered = validPosition(requested) && distance(requested, playerPosition) === 1;
+        const redirected = entered && distance(requested, to) > 0;
+        if (!explicit && !redirected && (delta <= 1 || validPosition(requested))) return false;
+        const source = map.trigger?.position ?? map.cellEvent?.position;
+        let from = redirected ? requested : playerPosition;
+        if (explicit && validPosition(source) && distance(source, playerPosition) <= 1 && distance(source, to)) {
+            from = source;
+        }
+        const link = teleports.find(t => !distance(t.from, from) && !distance(t.to, to));
+        if (!link) {
+            const reverse = teleports.find(t => !distance(t.from, to) && !distance(t.to, from));
+            if (reverse) reverse.bothWays = true;
+            else teleports.push({ from: { x: from.x, y: from.y }, to: { x: to.x, y: to.y } });
+        }
+        trailView = { mode: "local" };
+        return true;
+    }
+
     // Clockwise from north. Blocking describes movement from this tile.
     const directions = ["top", "rightTop", "right", "rightBottom", "bottom", "leftBottom", "left", "leftTop"];
 
@@ -605,9 +645,10 @@
     function saveTrail() {
         if (!trailMapId || !trail.size) return;
         const points = [...trail.values()];
-        maps.set(trailMapId, { points, terrain, bounds: terrainBounds });
+        maps.set(trailMapId, { points, terrain, bounds: terrainBounds, teleports });
         try {
             sessionStorage.setItem(`ctHelperTrail:${trailMapId}`, JSON.stringify(points));
+            sessionStorage.setItem(`ctHelperTeleports:${trailMapId}`, JSON.stringify(teleports));
             if (!terrain.size) return;
             const chunks = [...terrain.values()].map(({ col, row, canvas }) => [col, row, canvas.toDataURL()]);
             sessionStorage.setItem(`ctHelperScenery:${trailMapId}`, JSON.stringify([terrainBounds, chunks]));
@@ -655,6 +696,10 @@
                         }
                     }
                 } catch { /* An unreadable trail must not stop live tracking. */ }
+                try {
+                    const links = maps.get(trailMapId)?.teleports ?? JSON.parse(sessionStorage.getItem(`ctHelperTeleports:${trailMapId}`));
+                    if (Array.isArray(links)) teleports = links.filter(t => validPosition(t?.from) && validPosition(t?.to));
+                } catch { /* Continue recording links even if the previous list is unreadable. */ }
                 try { restoreScenery(); } catch { /* Discard unreadable scenery only. */ }
             }
             if (Array.isArray(map.steps)) {
@@ -666,7 +711,7 @@
     }
 
     function isLandmark(type) {
-        return typeof type === "string" && type.trim() && !/gift|chest|^(speed|items?|tornItems|prizes?|loot|findItem)$/i.test(type.trim());
+        return typeof type === "string" && type.trim() && !/gift|chest|teleport|^(speed|items?|tornItems|prizes?|loot|findItem)$/i.test(type.trim());
     }
 
     function markTile(position, event, blocking, restoring = false) {
@@ -782,10 +827,15 @@
                     <div class="ctViewTools">
                         <button type="button" aria-label="Zoom out">−</button>
                         <button type="button" aria-label="Zoom in">+</button>
-                        <button type="button">Fit map</button>
+                        <button type="button" class="ctLocal">Local area</button>
+                        <button type="button" class="ctFit">Fit map</button>
                         <button type="button">Reset view</button>
                     </div>
                     <p class="ctTrailLegend"><span>You</span><span>Visited</span><span>Past event</span><span>Open</span><span>Blocked</span></p>
+                    <div class="ctTeleports" hidden>
+                        <strong>Teleports</strong> · Select to trace on map
+                        <div class="ctLinks"></div>
+                    </div>
                     <div class="ctTrailEvents"></div>
                     <div class="ctViewTools">
                         <button type="button" title="Save the full map">Export PNG</button>
@@ -802,7 +852,7 @@
     function bindTrailControls(panel) {
         const canvas = panel.querySelector("canvas");
         const follow = panel.querySelector(".ctFollow");
-        const [minus, plus, fit, reset, save] = panel.querySelectorAll("button");
+        const [minus, plus, local, fit, reset, save] = panel.querySelectorAll(".ctViewTools button");
         function mode(name) {
             trailView = { mode: name };
             renderTrail(panel);
@@ -829,10 +879,18 @@
         }
         minus.onclick = () => zoom(0.8);
         plus.onclick = () => zoom(1.25);
+        local.onclick = () => mode("local");
         fit.onclick = () => mode("fit");
         reset.onclick = () => mode("follow");
         follow.onchange = () => mode(follow.checked ? "follow" : "fit");
         save.onclick = () => exportTrail(panel);
+        panel.querySelector(".ctLinks").onclick = event => {
+            const button = event.target.closest("button");
+            if (!button) return;
+            const id = Number(button.dataset.link);
+            trailView = { mode: "fit", selected: trailView.selected === id ? undefined : id };
+            renderTrail(panel);
+        };
         let drag;
         canvas.onpointerdown = e => {
             if (!e.isPrimary || e.button !== 0) return;
@@ -881,8 +939,68 @@
             maxY = Math.max(maxY, point.y);
             if (point.event) marked.push(point);
         }
+        for (const { from, to } of teleports) {
+            minX = Math.min(minX, from.x, to.x);
+            minY = Math.min(minY, from.y, to.y);
+            maxX = Math.max(maxX, from.x, to.x);
+            maxY = Math.max(maxY, from.y, to.y);
+        }
         return { minX, maxX, minY, maxY, marked, x: (minX + maxX) / 2, y: (minY + maxY) / 2,
             cols: maxX - minX + 1, rows: maxY - minY + 1 };
+    }
+
+    // Walk only the connected steps around the player. Distant destinations
+    // never inflate this extent, even if several jumps are in the saved trail.
+    function localView(canvas) {
+        const { x, y } = playerPosition;
+        let left = x, right = x, bottom = y, top = y;
+        const current = trail.get(`${x},${y}`);
+        const area = new Set(current ? [current] : []);
+        for (const point of area) {
+            left = Math.min(left, point.x);
+            right = Math.max(right, point.x);
+            bottom = Math.min(bottom, point.y);
+            top = Math.max(top, point.y);
+            for (let dx = -1; dx <= 1; dx++) {
+                for (let dy = -1; dy <= 1; dy++) {
+                    const i = point.x + dx, j = point.y + dy;
+                    if (Math.abs(i - x) > 24 || Math.abs(j - y) > 14) continue;
+                    const next = trail.get(`${i},${j}`);
+                    if (next) area.add(next);
+                }
+            }
+        }
+        // Include the five visible tiles on each side of every visited tile.
+        return {
+            x: (left + right) / 2,
+            y: (bottom + top) / 2,
+            scale: Math.min((canvas.width - 32) / (right - left + 11), (canvas.height - 32) / (top - bottom + 11))
+        };
+    }
+
+    function linkColor(index) {
+        return `hsl(${(177 + index * 137.508) % 360} 95% 69%)`;
+    }
+
+    function renderLinks(panel) {
+        panel.querySelector(".ctTeleports").hidden = !teleports.length;
+        const list = panel.querySelector(".ctLinks");
+        // Keep the list's scroll position and keyboard focus during movement.
+        const coords = p => `${p.x}, ${p.y}`;
+        teleports.forEach(({ from, to, bothWays }, i) => {
+            let button = list.children[i];
+            if (!button) {
+                button = createElement("button", { type: "button", "data-link": i });
+                button.innerHTML = "<b></b><span></span>";
+                button.firstChild.textContent = i + 1;
+                button.style.setProperty("--link-color", linkColor(i));
+                list.append(button);
+            }
+            const text = `${coords(from)} ${bothWays ? "↔" : "→"} ${coords(to)}`;
+            if (button.lastChild.textContent !== text) button.lastChild.textContent = text;
+            button.setAttribute("aria-pressed", String(trailView.selected === i));
+        });
+        while (list.children.length > teleports.length) list.lastChild.remove();
     }
 
     function renderTrail(panel) {
@@ -892,6 +1010,7 @@
         const canvas = panel.querySelector("canvas");
         const events = panel.querySelector(".ctTrailEvents");
         events.replaceChildren();
+        renderLinks(panel);
         const stats = panel.querySelector(".ctTrailStats");
         if (!trail.size) {
             canvas.getContext("2d").clearRect(0, 0, canvas.width, canvas.height);
@@ -905,6 +1024,8 @@
             v.x = playerPosition.x;
             v.y = playerPosition.y;
             v.scale = v.followScale ?? (terrain.size ? (canvas.height - 32) / 11 : 30);
+        } else if (v.mode === "local" && playerPosition) {
+            Object.assign(v, localView(canvas));
         } else if (v.mode !== "manual") {
             v.x = bounds.x;
             v.y = bounds.y;
@@ -929,6 +1050,8 @@
         v.x = Math.max(b.minX - pad, Math.min(b.maxX + pad, v.x));
         v.y = Math.max(b.minY - pad, Math.min(b.maxY + pad, v.y));
         panel.querySelector(".ctFollow").checked = v.mode === "follow";
+        panel.querySelector(".ctLocal").setAttribute("aria-pressed", String(v.mode === "local"));
+        panel.querySelector(".ctFit").setAttribute("aria-pressed", String(v.mode === "fit"));
         panel.querySelector(".ctTrailLegend").classList.toggle("ctZoomedOut", v.scale < 16);
         drawTrail(canvas, v, b.marked);
     }
@@ -959,7 +1082,7 @@
         }
     }
 
-    function drawTrail(canvas, { x, y, scale }, marked) {
+    function drawTrail(canvas, { x, y, scale, selected }, marked) {
         const ctx = canvas.getContext("2d");
         const { width, height } = canvas;
         ctx.fillStyle = "#0a1725";
@@ -980,11 +1103,8 @@
         if (!marked) return;
         for (const point of trail.values()) draw(point, Math.max(2, scale - 2), terrain.size ? "#147fdb99" : "#4188bf");
         for (const point of marked) draw(point, Math.max(12, scale - 2), "#ffd166");
-        if (playerPosition) {
-            const size = Math.max(8, scale * 0.55);
-            if (terrain.size) draw(playerPosition, size + 3, "#0a1725");
-            draw(playerPosition, size, "#fff");
-        }
+        const playerSize = Math.max(8, scale * 0.55);
+        if (playerPosition && terrain.size) draw(playerPosition, playerSize + 3, "#0a1725");
         // Keep direction markers inside their source tile. Hide them at low zoom.
         if (scale >= 16) {
             for (const { x, y, blocked } of trail.values()) {
@@ -996,6 +1116,70 @@
                 });
             }
         }
+        if (teleports.length) drawTeleports(ctx, originX, originY, scale, selected);
+        if (playerPosition) draw(playerPosition, playerSize, "#fff");
+    }
+
+    function drawTeleports(ctx, ox, oy, scale, selected) {
+        ctx.save();
+        ctx.font = "bold 13px sans-serif";
+        ctx.textAlign = "center";
+        ctx.textBaseline = "middle";
+        const occupied = [];
+        if (playerPosition) occupied.push([ox + playerPosition.x * scale, oy - playerPosition.y * scale]);
+        // Nearby endpoints can occupy the same pixel on the overview. Move
+        // their labels aside and draw a short stem to the actual position.
+        function label(cx, cy, color) {
+            const clampX = x => Math.max(12, Math.min(ctx.canvas.width - 12, x));
+            const clampY = y => Math.max(12, Math.min(ctx.canvas.height - 12, y));
+            for (const [dx, dy] of [[0, 0], [0, -23], [0, 23], [-23, 0], [23, 0],
+                [-23, -23], [23, -23], [-23, 23], [23, 23]]) {
+                const x = clampX(cx + dx), y = clampY(cy + dy);
+                if (occupied.some(([a, b]) => Math.abs(a - x) < 21 && Math.abs(b - y) < 21)) continue;
+                occupied.push([x, y]);
+                if (dx || dy) {
+                    ctx.beginPath();
+                    ctx.moveTo(cx, cy);
+                    ctx.lineTo(x, y);
+                    ctx.strokeStyle = color;
+                    ctx.lineWidth = 2;
+                    ctx.stroke();
+                }
+                return [x, y];
+            }
+            return [clampX(cx), clampY(cy)];
+        }
+        function pair({ from, to }, i) {
+            const color = linkColor(i);
+            ctx.globalAlpha = selected == null || selected === i ? 1 : 0.45;
+            if (selected === i) {
+                ctx.beginPath();
+                ctx.moveTo(ox + from.x * scale, oy - from.y * scale);
+                ctx.lineTo(ox + to.x * scale, oy - to.y * scale);
+                ctx.lineWidth = 3;
+                ctx.strokeStyle = color;
+                ctx.setLineDash([7, 5]);
+                ctx.stroke();
+                ctx.setLineDash([]);
+            }
+            for (const point of [from, to]) {
+                const cx = ox + point.x * scale, cy = oy - point.y * scale;
+                if (cx < 0 || cx > ctx.canvas.width || cy < 0 || cy > ctx.canvas.height) continue;
+                const [x, y] = label(cx, cy, color);
+                ctx.fillStyle = color;
+                ctx.strokeStyle = "#091622";
+                ctx.lineWidth = 2;
+                ctx.beginPath();
+                ctx.arc(x, y, 10, 0, 2 * Math.PI);
+                ctx.fill();
+                ctx.stroke();
+                ctx.fillStyle = "#091622";
+                ctx.fillText(i + 1, x, y + 0.5, 17);
+            }
+        }
+        teleports.forEach((link, i) => { if (i !== selected) pair(link, i); });
+        if (teleports[selected]) pair(teleports[selected], selected);
+        ctx.restore();
     }
 
     function handleMinigame(body, data) {
@@ -1701,6 +1885,12 @@
 .ctViewTools { display:flex; align-items:center; flex-wrap:wrap; gap:5px; margin:6px 0; }
 .ctViewTools button { cursor:pointer; color:#fff; background:#29455e; border:1px solid #507390; border-radius:5px; min-width:30px; padding:5px 8px; font:bold 12px/18px sans-serif; }
 .ctViewTools button:hover, .ctViewTools button:focus-visible { background:#376790; }
+.ctViewTools button[aria-pressed=true] { background:#216657; border-color:#91efd2; }
+.ctTeleports { margin-top:8px; font-size:12px; color:#cbdcea; }
+.ctLinks { overflow:auto; max-height:100px; margin-top:3px; }
+.ctLinks button { display:flex; align-items:center; gap:7px; text-align:left; width:100%; padding:4px; cursor:pointer; border:1px solid transparent; border-radius:5px; background:#0a1725; color:white; font:12px/16px monospace; }
+.ctLinks button:hover, .ctLinks button[aria-pressed=true] { border-color:var(--link-color); }
+.ctLinks b { background:var(--link-color); color:#091622; text-align:center; font:bold 12px/22px sans-serif; border-radius:50%; min-width:22px; }
 .ctTrailBody > div { flex:1 1 220px; min-width:0; }
 .ctTrailBody label { display:inline-flex; gap:4px; margin-left:6px; cursor:pointer; }
 .ctTrailLegend { display:flex; flex-wrap:wrap; gap:2px 9px; font-size:12px; }

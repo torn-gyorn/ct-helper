@@ -18,12 +18,15 @@ The minimap starts in **Follow me** mode. Small dots around each tile show the d
 
 - Drag to pan, or focus the map and use the arrow keys. Panning pauses following.
 - Scroll over the map to zoom around the pointer. Use **−** and **+** to zoom while following.
+- **Local area** fits the connected steps near you. The minimap switches to this view after a teleport so distant areas don't shrink your current view.
 - **Fit map** shows everything explored. **Reset view** (or **Home** on the focused map) restores the original zoom and resumes following.
 - **Export PNG** saves the full explored map at up to 4,096 pixels per side, independent of the current view. Clear **Include markers** for scenery alone. The export setting leaves the live display unchanged.
 
+Each teleport gets a matching color and number at both ends. Select a row in **Teleports** to trace the route on the full map. The arrow shows the observed direction; **↔** means you've traveled both ways. The helper compares the tile you tried to enter with your landing position. If entrance data is unavailable, it uses the last known position before a jump of more than one tile.
+
 Only steps and events Torn reports count toward the trail. Seeing a tile doesn't mark it visited or reveal hidden triggers. The helper skips routine walking messages and makes no extra game requests.
 
-Returning to a map restores its scenery, steps and events separately from other maps. The helper keeps up to 32 MiB of scenery per map and saves a snapshot in this tab's session storage when space permits. If storage is unavailable, maps stay in memory until reload.
+Returning to a map restores its scenery, steps, events and teleport links separately from other maps. The helper keeps up to 32 MiB of scenery per map and saves a snapshot in this tab's session storage when space permits. If storage is unavailable, maps stay in memory until reload.
 
 ## Combination chests
 

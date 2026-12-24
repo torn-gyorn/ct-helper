@@ -302,7 +302,8 @@ test('trail stays beside the game when possible and follows movement without cov
     await page.evaluate(() => {
         document.querySelector('#christmastownroot').innerHTML = `<div class="appCTContainer" style="max-width:784px;margin:auto">
             <div></div><div class="ct-wrap" style="height:300px"></div></div>`;
-        return send('initMap', { mapData: { position: { x: 0, y: 0 }, map: { id: 'trail' } } });
+        return send('initMap', { mapData: { position: { x: 49, y: 10 }, map: { id: 'trail' },
+            steps: [{ position: { x: 0, y: 0 } }] } });
     });
     const game = page.locator('.ct-wrap');
     const panel = page.locator('.ctTrailBody');
@@ -332,7 +333,7 @@ test('trail stays beside the game when possible and follows movement without cov
     assert.deepEqual(await pixel(240, 138), [255, 120, 107]);
     assert.deepEqual(await pixel(251, 150), [145, 239, 210]);
     await page.evaluate(() => send('move', { mapData: { position: { x: 51, y: 10 } } }));
-    await page.waitForFunction(() => document.querySelector('.ctTrailStats').textContent.startsWith('3 visited'));
+    await page.waitForFunction(() => document.querySelector('.ctTrailStats').textContent.startsWith('4 visited'));
     assert.deepEqual(await pixel(210, 150), [255, 209, 102]);
     assert.deepEqual(await pixel(210, 138), [255, 120, 107]);
     await page.setViewportSize({ width: 360, height: 800 });
@@ -343,6 +344,98 @@ test('trail stays beside the game when possible and follows movement without cov
     await toggle.click();
     assert.equal(await panel.isVisible(), false);
     assert.equal(await page.evaluate(() => clones), 3);
+});
+
+test('teleports switch to local terrain, label both ends on the full map and survive revisits', async t => {
+    const page = await setup(t, { head: `<script>
+        document.addEventListener('DOMContentLoaded', () => {
+            document.querySelector('#christmastownroot').innerHTML = '<div class="appCTContainer"></div>';
+        });
+        window.enter = id => send('initMap', { mapData: { map: { id }, position: { x: -1, y: 0 } } });
+        enter('town');
+    </script>` });
+    await page.click('.ctTrail summary');
+    const links = page.locator('.ctLinks button');
+    const local = page.getByRole('button', { name: 'Local area' });
+    const fit = page.getByRole('button', { name: 'Fit map' });
+    const canvas = page.locator('.ctTrail canvas');
+    const pixel = (x, y) => canvas.evaluate((el, [x, y]) =>
+        [...el.getContext('2d').getImageData(x, y, 1, 1).data].slice(0, 3), [x, y]);
+    const move = (x, requested = x) => page.evaluate(([x, requested]) =>
+        send('move', { mapData: { position: { x, y: 0 } } },
+            { method: 'POST', body: JSON.stringify({ x: requested, y: 0 }) }), [x, requested]);
+    await fit.click();
+    await move(1000, 0);
+    await links.first().waitFor();
+    assert.equal(await local.getAttribute('aria-pressed'), 'true');
+    assert.equal(await links.locator('span').innerText(), '0, 0 → 1000, 0');
+    assert.deepEqual(await pixel(240, 150), [255, 255, 255]);
+    await move(1001);
+    await page.waitForFunction(() => document.querySelector('.ctTrailStats').textContent === '3 visited · 0 event tiles');
+    assert.deepEqual(await pixel(252, 150), [255, 255, 255]);
+    await links.click();
+    assert.equal(await fit.getAttribute('aria-pressed'), 'true');
+    assert.equal(await links.getAttribute('aria-pressed'), 'true');
+    const color = await links.locator('b').evaluate(el => getComputedStyle(el).backgroundColor.match(/\d+/g).map(Number));
+    assert.deepEqual(await pixel(17, 143), color);
+    assert.deepEqual(await pixel(463, 120), color);
+    assert.deepEqual(await pixel(463, 150), [255, 255, 255]);
+    assert.deepEqual(await pixel(235, 150), color);
+    await links.click();
+    assert.deepEqual(await pixel(235, 150), [10, 23, 37]);
+    await move(0, 1000);
+    await page.waitForFunction(() => document.querySelector('.ctLinks').textContent.includes('↔'));
+    assert.equal(await links.count(), 1);
+    assert.equal(await local.getAttribute('aria-pressed'), 'true');
+    await page.evaluate(() => send('teleport', { mapData: { position: { x: -400, y: 330 } } }));
+    await links.nth(1).waitFor();
+    assert.equal(await links.nth(1).locator('span').innerText(), '0, 0 → -400, 330');
+    assert.notEqual(...await links.locator('b').evaluateAll(nodes => nodes.map(n => getComputedStyle(n).backgroundColor)));
+    await page.getByRole('button', { name: 'Reset view' }).click();
+    assert.equal(await page.getByLabel('Follow me').isChecked(), true);
+    await page.evaluate(() => enter('other'));
+    await page.locator('.ctTeleports').waitFor({ state: 'hidden' });
+    await page.evaluate(() => enter('town'));
+    await links.nth(1).waitFor();
+    await page.reload();
+    await page.click('.ctTrail summary');
+    await links.nth(1).waitFor();
+    assert.deepEqual(await links.locator('span').allTextContents(), ['0, 0 ↔ 1000, 0', '0, 0 → -400, 330']);
+});
+
+test('diagonal, blocked, missed and out-of-order moves do not invent links; explicit jumps use the entrance', async t => {
+    const page = await setup(t);
+    await page.evaluate(async () => {
+        document.querySelector('#christmastownroot').innerHTML = '<div class="appCTContainer"></div>';
+        const position = { x: 0, y: 0 };
+        await send('initMap', { mapData: { position, steps: [{ position: { x: 900, y: 300 } }] } });
+        await send('move', { mapData: { position } }, { body: '{"x":1,"y":0}' });
+        await send('move', { mapData: { position: { x: 1, y: 1 } } }, { body: '{"x":1,"y":1}' });
+        window.statusCode = 500;
+        await send('move', {});
+        window.statusCode = 200;
+        await send('move', { mapData: { position: { x: 20, y: 10 } } });
+    });
+    await page.click('.ctTrail summary');
+    await page.waitForFunction(() => document.querySelector('.ctTrailStats').textContent.startsWith('4 visited'));
+    await page.evaluate(async () => {
+        const older = fetch('?q=move');
+        window.lastResponse.clone = () => ({ json: () => new Promise(resolve => {
+            window.deliverLate = () => resolve({ mapData: { position: { x: 50, y: 10 } } });
+        }) });
+        await older;
+        await send('move', { mapData: { position: { x: 60, y: 10 } } });
+        deliverLate();
+    });
+    await page.waitForFunction(() => document.querySelector('.ctTrailStats').textContent.startsWith('6 visited'));
+    assert.equal(await page.locator('.ctLinks button').count(), 0);
+    assert.equal(await page.getByLabel('Follow me').isChecked(), true);
+    await page.evaluate(() => send('move', { mapData: {
+        position: { x: 60, y: 11 }, trigger: { type: 'teleport', position: { x: 61, y: 10 } }
+    } }));
+    await page.waitForSelector('.ctLinks button');
+    assert.equal(await page.innerText('.ctLinks span'), '61, 10 → 60, 11');
+    assert.equal(await page.innerText('.ctTrailStats'), '7 visited · 0 event tiles');
 });
 
 test('minimap drag, wheel, keyboard and reset change only the view and resume following at default zoom', async t => {
