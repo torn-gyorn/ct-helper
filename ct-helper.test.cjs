@@ -248,6 +248,53 @@ test('trail uses reported steps and events, ignores walking and resets on map ch
     await stats('5 visited · 2 event tiles');
 });
 
+test('trail stays beside the game when possible and follows movement without covering narrow screens', async t => {
+    const page = await setup(t);
+    await page.setViewportSize({ width: 1500, height: 800 });
+    await page.evaluate(() => {
+        document.querySelector('#christmastownroot').innerHTML = `<div class="appCTContainer" style="max-width:784px;margin:auto">
+            <div></div><div class="ct-wrap" style="height:300px"></div></div>`;
+        return send('initMap', { mapData: { position: { x: 0, y: 0 }, map: { id: 'trail' } } });
+    });
+    const game = page.locator('.ct-wrap');
+    const panel = page.locator('.ctTrailBody');
+    const toggle = page.locator('.ctTrail summary');
+    await toggle.waitFor();
+    const before = await game.boundingBox();
+    assert.equal(await panel.isVisible(), false);
+    await page.evaluate(() => send('move', { mapData: { position: { x: 50, y: 10 },
+        currentBlocking: { top: true, right: false }, cellEvent: { gameType: 'gameHangman' }
+    } }));
+    await toggle.click();
+    await page.waitForSelector('.ctTrail.ctSide .ctTrailEvents p');
+    assert.deepEqual(await game.boundingBox(), before);
+    const side = await panel.boundingBox();
+    assert.ok(side.x >= before.x + before.width && side.x + side.width <= 1500);
+    assert.equal(await page.innerText('.ctTrailEvents p'), 'Hangman · 50, 10');
+    const follow = page.getByLabel('Follow me');
+    const blocked = page.getByText('Blocked', { exact: true });
+    assert.equal(await blocked.isVisible(), false);
+    await follow.check();
+    assert.equal(await blocked.isVisible(), true);
+    const pixel = (x, y) => page.locator('.ctTrail canvas').evaluate((el, [x, y]) =>
+        [...el.getContext('2d').getImageData(x, y, 1, 1).data].slice(0, 3), [x, y]);
+    assert.deepEqual(await pixel(240, 150), [255, 255, 255]);
+    assert.deepEqual(await pixel(240, 138), [255, 120, 107]);
+    assert.deepEqual(await pixel(251, 150), [145, 239, 210]);
+    await page.evaluate(() => send('move', { mapData: { position: { x: 51, y: 10 } } }));
+    await page.waitForFunction(() => document.querySelector('.ctTrailStats').textContent.startsWith('3 visited'));
+    assert.deepEqual(await pixel(210, 150), [255, 209, 102]);
+    assert.deepEqual(await pixel(210, 138), [255, 120, 107]);
+    await page.setViewportSize({ width: 360, height: 800 });
+    await page.waitForSelector('.ctTrail:not(.ctSide) .ctTrailBody');
+    const narrow = await panel.boundingBox();
+    assert.ok(narrow.x >= 0 && narrow.x + narrow.width <= 360);
+    assert.ok(narrow.y + narrow.height <= (await game.boundingBox()).y);
+    await toggle.click();
+    assert.equal(await panel.isVisible(), false);
+    assert.equal(await page.evaluate(() => clones), 3);
+});
+
 test('trail survives a tab reload and handles a corrupted map entry', async t => {
     const page = await setup(t, { head: `<script>
         send('initMap', { mapData: { map: { id: 'town' }, position: { x: 0, y: 0 } } });

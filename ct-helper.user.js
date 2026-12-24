@@ -1,7 +1,7 @@
 // ==UserScript==
 // @name         Christmas Town Helper
 // @namespace    hardy.ct.helper
-// @version      3.3.0
+// @version      3.4.0
 // @description  Live directions to Christmas Town finds, combination chest suggestions, prize tracking and minigame helpers.
 // @author       Hardy [2131687] — Changes made by Gyorn
 // @match        https://www.torn.com/christmas_town.php*
@@ -569,8 +569,10 @@
         renderMap();
     }
 
-    // Store only coordinates and event types. Avoid serializing the whole
-    // trail on every step; save when leaving the page or starting another map.
+    // Clockwise from north. Blocking describes movement from this tile.
+    const directions = ["top", "rightTop", "right", "rightBottom", "bottom", "leftBottom", "left", "leftTop"];
+
+    // Save when leaving the page or starting another map, not on every step.
     function saveTrail() {
         if (!trailMapId || !trail.size) return;
         try {
@@ -586,7 +588,7 @@
                     const points = JSON.parse(sessionStorage.getItem(`ctHelperTrail:${trailMapId}`));
                     if (Array.isArray(points)) {
                         for (const point of points) {
-                            if (!trail.get(`${point?.x},${point?.y}`)?.event) markTile(point, point?.event);
+                            markTile(point, point?.event, point?.blocked, true);
                         }
                     }
                 } catch { /* An unreadable trail must not stop live tracking. */ }
@@ -596,18 +598,25 @@
             }
         }
         // Ordinary "You walk ..." updates are speed triggers.
-        const event = [map.cellEvent?.type, map.trigger?.type].find(
+        const event = [map.cellEvent?.gameType, map.cellEvent?.type, map.trigger?.type].find(
             type => typeof type === "string" && type.trim() && type !== "speed"
         ) || (map.trigger?.item ? "Item" : map.cellEvent?.prizes?.length ? "Prize" : "");
-        markTile(map.position, event);
+        markTile(map.position, event, map.currentBlocking);
     }
 
-    function markTile(position, event) {
+    function markTile(position, event, blocking, restoring = false) {
         const { x, y } = position ?? {};
         if (!Number.isInteger(x) || !Number.isInteger(y)) return;
-        if (typeof event !== "string") event = "";
         const key = `${x},${y}`;
-        if (!trail.has(key) || event) trail.set(key, { x, y, event });
+        const tile = trail.get(key) || { x, y, event: "" };
+        if (typeof event === "string" && event && !(restoring && tile.event)) tile.event = event;
+        if (blocking && !(restoring && tile.blocked)) {
+            tile.blocked = directions.map((name, i) => {
+                const value = blocking[restoring ? i : name];
+                return typeof value === "boolean" ? value : null;
+            });
+        }
+        trail.set(key, tile);
     }
 
     function addTrailPanel(box) {
@@ -616,16 +625,20 @@
             <div class="ctTrailBody">
                 <canvas width="480" height="300" role="img" aria-label="Visited tiles. North is up."></canvas>
                 <div><strong class="ctTrailStats"></strong>
-                    <p class="ctTrailLegend"><span>You</span><span>Visited</span><span>Past event</span></p>
+                    <label><input type="checkbox"> Follow me</label>
+                    <p class="ctTrailLegend"><span>You</span><span>Visited</span><span>Past event</span><span>Open</span><span>Blocked</span></p>
                     <div class="ctTrailEvents"></div>
                 </div>
             </div>`;
         panel.addEventListener("toggle", () => renderTrail(panel));
+        panel.addEventListener("change", () => renderTrail(panel));
         box.querySelector(".hardyCTContent").append(panel);
     }
 
     function renderTrail(panel) {
         if (!panel?.open) return;
+        const right = panel.closest(".hardyCTBox").getBoundingClientRect().right;
+        panel.classList.toggle("ctSide", document.documentElement.clientWidth - right >= 340);
         const canvas = panel.querySelector("canvas");
         const ctx = canvas.getContext("2d");
         const { width, height } = canvas;
@@ -646,6 +659,10 @@
             maxY = Math.max(maxY, point.y);
             if (point.event) marked.push(point);
         }
+        if (playerPosition && panel.querySelector("input").checked) {
+            minX = maxX = playerPosition.x;
+            minY = maxY = playerPosition.y;
+        }
         const scale = Math.min(30, (width - 32) / (maxX - minX + 1), (height - 32) / (maxY - minY + 1));
         const originX = (width - (minX + maxX) * scale) / 2;
         const originY = (height + (minY + maxY) * scale) / 2;
@@ -662,6 +679,18 @@
             events.append(row);
         }
         if (playerPosition) draw(playerPosition, Math.max(8, scale * 0.55), "#fff");
+        // Keep direction markers inside their source tile. Hide them at low zoom.
+        if (scale >= 16) {
+            for (const { x, y, blocked } of trail.values()) {
+                blocked?.forEach((wall, i) => {
+                    if (wall === null) return;
+                    const dx = Math.round(Math.sin(i * Math.PI / 4));
+                    const dy = Math.round(Math.cos(i * Math.PI / 4));
+                    draw({ x: x + dx * .38, y: y + dy * .38 }, scale * .16, wall ? "#ff786b" : "#91efd2");
+                });
+            }
+        }
+        panel.querySelector(".ctTrailLegend").classList.toggle("ctZoomedOut", scale < 16);
         stats.textContent = `${trail.size} visited · ${marked.length} event tile${marked.length === 1 ? "" : "s"}`;
         if (!marked.length) events.textContent = "No events recorded on this map yet.";
     }
@@ -914,6 +943,7 @@
         });
         observer.observe(root, { childList: true, subtree: true, attributeFilter: ["src", "fill"] });
         window.addEventListener("hashchange", renderMap);
+        window.addEventListener("resize", () => renderTrail(root.querySelector(".ctTrail")));
         refresh();
     }
     function highlightItems(root) {
@@ -1294,7 +1324,7 @@
 .hardyCTBox { background-color: #f2f2f2; border: 1px solid #ccc; border-radius: 10px; margin-bottom: 5px; }
 .hardyCTBox p { margin: 2px 0; }
 .hardyCTHeader { background-color: #200505; color: #f2f2f2; padding: 6px; font-size: 1.5em; font-weight: bold; text-align: center; border-radius: 10px 10px 0 0; }
-.hardyCTContent { padding: 10px; font-size: 1.2em; }
+.hardyCTContent { padding: 10px; font-size: 1.2em; position:relative; }
 .ctRecordLink { color: #121212; border: none; padding: 8px; cursor: pointer; }
 .nearby-items-chests { display: flex; justify-content: space-between; margin-top: 10px; }
 .hardyNearbyItems, .hardyNearbyChests { background-color: #f9f9f9; padding: 5px; border: 1px solid #ddd; border-radius: 8px; flex: 1;}
@@ -1304,16 +1334,22 @@
 .hardyNearbyItems .content, .hardyNearbyChests .content { padding: 10px; border-radius: 5px; text-align: left; font-size: 0.9em; line-height: 1.3; overflow-y: auto; max-height: 80px; }
 .ctHelperSuccess { color: green; font-weight: bold; }
 .hardyCTContent > div:first-child { display: flex; align-items: center; justify-content: space-between; }
-.hardyCTContent > div:first-child > div { display:flex; flex-wrap:wrap; justify-content:center; gap:2px 16px; }
-.ctTrail { margin-top:6px; font-size:13px; line-height:1.5; }
-.ctTrail summary { cursor:pointer; font-weight:bold; text-align:center; }
+.hardyCTContent > div:first-child > div { display:flex; flex-wrap:wrap; justify-content:center; gap:2px 16px; padding-left:80px; }
+.ctTrail { font-size:13px; line-height:1.5; }
+.ctTrail summary { cursor:pointer; font-weight:bold; position:absolute; top:14px; left:10px; padding:4px; }
+.ctTrail summary:hover { text-decoration:underline; }
+.ctTrail.ctSide .ctTrailBody { position:absolute; top:-30px; left:calc(100% + 12px); width:320px; box-sizing:border-box; }
 .ctTrailBody { display:flex; flex-wrap:wrap; align-items:center; gap:12px; padding:8px; margin-top:5px; background:#142334; color:#f6fafc; border-radius:7px; }
-.ctTrail canvas { flex:1 1 220px; width:100%; min-width:0; max-width:270px; background:#0a1725; border-radius:5px; }
+.ctTrail canvas { flex:1 1 220px; width:100%; min-width:0; max-width:304px; background:#0a1725; border-radius:5px; }
 .ctTrailBody > div { flex:1 1 220px; min-width:0; }
-.ctTrailLegend { display:flex; flex-wrap:wrap; gap:10px; }
+.ctTrailBody label { display:inline-flex; gap:4px; margin-left:6px; cursor:pointer; }
+.ctTrailLegend { display:flex; flex-wrap:wrap; gap:2px 9px; font-size:12px; }
 .ctTrailLegend span::before { content:""; display:inline-block; width:9px; height:9px; margin-right:4px; background:white; }
 .ctTrailLegend span:nth-child(2)::before { background:#4188bf; }
 .ctTrailLegend span:nth-child(3)::before { background:#ffd166; }
+.ctTrailLegend span:nth-child(4)::before { background:#91efd2; }
+.ctTrailLegend span:nth-child(5)::before { background:#ff786b; }
+.ctTrailLegend.ctZoomedOut span:nth-child(n+4) { display:none; }
 .ctTrailEvents { margin-top:6px; max-height:96px; overflow:auto; overflow-wrap:anywhere; color:#cbdcea; }
 
 body.dark-mode .hardyCTHeader { background-color: #191919; }
