@@ -43,6 +43,12 @@ Select **Blue pins** to filter the checklist and **Fit map** to see all known lo
 
 The helper starts with three observed pins at `(193, -459)`, `(212, -441)` and `(213, -420)`. It scans all scenery objects Torn sends on load and during movement, including offscreen objects, and saves additional pins for future runs. Torn sends only part of the map at a time, so an unexplored area may contain more pins. No extra requests are made.
 
+## Word Fixer
+
+Drag the **gold letter** to the **blue slot**. The helper shows the answer, the two positions counted from the left, and the minimum number of drags remaining for this word. It recalculates after each drop, including moves you choose yourself. When several moves are equally good, it favors shorter mouse travel from your last drop.
+
+Press **F** to focus the suggested letter while the board is active. Torn's keyboard instructions list **Space** to pick up or drop, **arrow keys** to move, and **Esc** to cancel. The helper never moves a letter or sends an answer. It matches the scrambled letters against the built-in word list and waits for a matching board before highlighting tiles.
+
 ## Hangman
 
 The suggested letter appears beside **Try** and in gold on Torn's alphabet. Guessed letters and letters absent from every remaining match disappear. The other keys stay in place. Select **Show all untried** to reveal every unused letter. This happens automatically if the word list runs out of matches.

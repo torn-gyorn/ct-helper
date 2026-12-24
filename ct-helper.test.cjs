@@ -886,6 +886,132 @@ test('minigame Request bodies, game cleanup and successful chest tracking', asyn
     assert.deepEqual(await page.evaluate(() => JSON.parse(localStorage.ctHelperFound)), { items: { 10: 2 } });
 });
 
+async function setupWordFixer(t, prefs) {
+    const page = await setup(t, { prefs });
+    await page.evaluate(() => {
+        const root = document.querySelector('#christmastownroot');
+        window.mountWord = () => {
+            root.innerHTML = `<div class="ct-wrap"><div class="ctMiniGameWrapper___test">
+                <div class="game-board___test"><ul class="lists-background___test"></ul>
+                <ul class="lists-draggable___test"></ul><div><li class="draggable-item___test">X</li></div>
+                </div></div></div><input id="chat">`;
+            window.row = root.querySelector('.lists-draggable___test');
+        };
+        window.showLetters = text => {
+            row.previousElementSibling.replaceChildren(...[...text].map(() => document.createElement('li')));
+            row.replaceChildren(...[...text].map(c => {
+                const tile = document.createElement('li');
+                tile.tabIndex = 0;
+                tile.setAttribute('aria-roledescription', 'sortable');
+                tile.textContent = c;
+                return tile;
+            }));
+        };
+        window.round = async (word, action = 'start', finished = false) => {
+            await send('miniGameAction', { finished, ...(word != null && { progress: { word } }) },
+                { body: JSON.stringify({ gameType: 'gameWordFixer', action }) });
+        };
+        mountWord();
+    });
+    return page;
+}
+
+test('Word Fixer solves the eight recorded boards in 24 manual drags, with no extra requests', async t => {
+    const page = await setupWordFixer(t);
+    const boards = [
+        ['tyo', 'TOY', 1], ['gdol', 'GOLD', 1], ['leslb', 'BELLS', 3], ['sglhit', 'LIGHTS', 3],
+        ['hdiayol', 'HOLIDAY', 3], ['uieetldy', 'YULETIDE', 4], ['laepfirec', 'FIREPLACE', 4], ['rtncecraku', 'NUTCRACKER', 5]
+    ];
+    const results = await page.evaluate(async boards => {
+        let drags = 0;
+        for (const [scramble, target, minimum] of boards) {
+            showLetters(scramble.toUpperCase());
+            await round(scramble, drags ? 'completeLevel' : 'start');
+            await new Promise(resolve => requestAnimationFrame(resolve));
+            if (document.querySelector('.ctFixPanel strong').textContent !== target) throw Error(target);
+            for (let left = minimum; left; left--) {
+                const tiles = [...row.children];
+                const from = tiles.findIndex(t => t.dataset.ctFix === 'pick');
+                const to = tiles.findIndex(t => t.dataset.ctFix === 'drop');
+                if (from < 0 || to < 0 || from === to || row.previousElementSibling.children[to].dataset.ctFix !== 'slot') {
+                    throw Error(`Missing drag for ${row.textContent}`);
+                }
+                const hint = document.querySelector('.ctFixHint').textContent;
+                if (hint !== `Drag ${tiles[from].textContent} #${from + 1} to #${to + 1} · ${left} drag${left === 1 ? '' : 's'} left`) throw Error(hint);
+                const [tile] = tiles.splice(from, 1);
+                tiles.splice(to, 0, tile);
+                row.replaceChildren(...tiles);
+                drags++;
+                await Promise.resolve();
+            }
+            if (row.textContent !== target || document.querySelector('[data-ct-fix]') ||
+                document.querySelector('.ctFixHint').textContent !== 'In order') throw Error(`Unsolved ${row.textContent}`);
+        }
+        return { drags, clones };
+    }, boards);
+    assert.deepEqual(results, { drags: 24, clones: 8 });
+    await page.evaluate(() => round('', 'completeLevel', true));
+    await page.waitForSelector('.ctHelperGameBox', { state: 'detached' });
+});
+
+test('Word Fixer follows off-plan drops and remounts, and only focuses a tile on request', async t => {
+    const page = await setupWordFixer(t);
+    await page.setViewportSize({ width: 360, height: 760 });
+    await page.evaluate(() => round('rtncecraku'));
+    assert.equal(await page.innerText('.ctFixPanel strong'), 'NUTCRACKER');
+    await page.evaluate(() => showLetters('RTNCECRAKU'));
+    const pick = page.locator('[data-ct-fix="pick"]');
+    await pick.waitFor();
+    assert.equal(await page.locator('[data-ct-fix]').count(), 3);
+    assert.equal(await page.locator('.draggable-item___test[data-ct-fix]').count(), 0);
+    await page.keyboard.press('f');
+    assert.ok(await pick.evaluate(n => n === document.activeElement));
+    assert.equal(await page.evaluate(() => row.textContent), 'RTNCECRAKU');
+    await page.locator('#chat').focus();
+    await page.keyboard.press('f');
+    assert.equal(await page.inputValue('#chat'), 'f');
+    await page.evaluate(async () => {
+        row.children[2].setAttribute('aria-pressed', 'true');
+        document.dispatchEvent(new PointerEvent('pointerup', { clientX: 40 }));
+        row.prepend(row.children[2]);
+        row.firstElementChild.removeAttribute('aria-pressed');
+        await round(null, 'completeLevel');
+    });
+    await page.waitForFunction(() => document.querySelector('.ctFixHint').textContent.endsWith('4 drags left'));
+    assert.equal(await page.evaluate(() => row.textContent), 'NRTCECRAKU');
+    await page.evaluate(() => { mountWord(); showLetters('NUTCRACKRE'); });
+    await page.waitForFunction(() => document.querySelector('.ctFixHint')?.textContent.endsWith('1 drag left'));
+    assert.ok(await page.evaluate(() => document.documentElement.scrollWidth <= innerWidth));
+    await page.evaluate(() => {
+        row.children[8].firstChild.data = 'E';
+        row.children[9].firstChild.data = 'R';
+    });
+    await page.waitForFunction(() => document.querySelector('.ctFixHint').textContent === 'In order');
+    await page.evaluate(() => { showLetters('NUTCRACKRE'); });
+    await pick.waitFor();
+    await page.evaluate(() => round(null, 'leave'));
+    await page.waitForSelector('.ctHelperGameBox', { state: 'detached' });
+    assert.equal(await page.locator('[data-ct-fix]').count(), 0);
+    assert.equal(await page.evaluate(() => clones), 3);
+});
+
+test('Word Fixer handles spaces, incomplete boards, unknown words and disabled assistance', async t => {
+    const page = await setupWordFixer(t);
+    await page.evaluate(async () => { showLetters('CANDYCNAE'); await round('candycnae'); });
+    await page.waitForSelector('[data-ct-fix="pick"]');
+    assert.equal(await page.innerText('.ctFixPanel strong'), 'CANDY CANE');
+    await page.evaluate(() => showLetters('CANDY CNAE'));
+    await page.waitForFunction(() => document.querySelector('.ctFixHint').textContent.endsWith('1 drag left'));
+    await page.evaluate(() => showLetters('CANDY'));
+    await page.waitForSelector('[data-ct-fix]', { state: 'detached' });
+    await page.evaluate(() => round('qqq', 'completeLevel'));
+    assert.match(await page.innerText('.ctFixPanel'), /No match/);
+    assert.equal(await page.locator('[data-ct-fix]').count(), 0);
+    const disabled = await setupWordFixer(t, JSON.stringify({ checkbox: { word_fixer: 'no' } }));
+    await disabled.evaluate(async () => { showLetters('FLE'); await round('fle'); });
+    assert.equal(await disabled.locator('.ctHelperGameBox, [data-ct-fix]').count(), 0);
+});
+
 async function setupHangman(t, prefs) {
     const page = await setup(t, { prefs });
     await page.evaluate(() => {

@@ -1,7 +1,7 @@
 // ==UserScript==
 // @name         Christmas Town Helper
 // @namespace    hardy.ct.helper
-// @version      3.9.1
+// @version      3.10.0
 // @description  Live directions to Christmas Town finds, combination chest suggestions, prize tracking and minigame helpers.
 // @author       Hardy [2131687] — Changes made by Gyorn
 // @match        https://www.torn.com/christmas_town.php*
@@ -17,7 +17,7 @@
 (function () {
     'use strict';
 
-    const metadata = { "cache": { "spawn_rate": 0, "speed_rate": 0 }, "settings": { "games": { "wordFix": false } } };
+    const metadata = { "cache": { "spawn_rate": 0, "speed_rate": 0 } };
     let nearby = [];
     let playerPosition;
     let pinnedTarget;
@@ -439,6 +439,128 @@
         updateHangmanBoard();
     }
 
+    // Match phrases even if the board omits spaces between words.
+    const wordKey = text => [...text.toUpperCase().replace(/\s/g, "")].sort().join("");
+    const fixerWords = new Map(wordList.map(word => [wordKey(word), word.toUpperCase()]));
+    let wordFixer;
+
+    // Dragging inserts one letter and shifts the intervening letters. The
+    // untouched tiles must be a common subsequence; a longest one lets us
+    // finish by moving each other tile exactly once, even with repeats.
+    function dragsLeft(letters, target) {
+        const lengths = new Uint8Array(target.length + 1);
+        for (const letter of letters) {
+            let diagonal = 0;
+            for (let i = 0; i < target.length; i++) {
+                const above = lengths[i + 1];
+                lengths[i + 1] = letter === target[i] ? diagonal + 1 : Math.max(above, lengths[i]);
+                diagonal = above;
+            }
+        }
+        return letters.length - lengths[target.length];
+    }
+
+    function nextWordDrag(letters, target, cursor) {
+        const count = dragsLeft(letters, target);
+        if (!count) return;
+        let best;
+        for (let from = 0; from < letters.length; from++) {
+            for (let to = 0; to < letters.length; to++) {
+                if (from === to) continue;
+                const next = [...letters];
+                const [letter] = next.splice(from, 1);
+                next.splice(to, 0, letter);
+                if (dragsLeft(next, target) !== count - 1) continue;
+                // Among optimal moves, prefer less travel from the last drop.
+                const travel = Math.abs(from - to) + (cursor == null ? 0 : Math.abs(cursor - from));
+                const matches = next.filter((c, i) => c === target[i]).length;
+                if (!best || travel < best.travel || (travel === best.travel && matches > best.matches)) {
+                    best = { from, to, count, travel, matches };
+                }
+            }
+        }
+        return best;
+    }
+
+    function clearWordMarks() {
+        for (const node of document.querySelectorAll("[data-ct-fix]")) delete node.dataset.ctFix;
+    }
+
+    function updateWordBoard() {
+        const hint = document.querySelector(".ctFixHint");
+        if (!wordFixer?.answer || !hint) return;
+        const board = document.querySelector('.ct-wrap ul[class*="lists-draggable"]');
+        if (wordFixer.board !== board) {
+            wordFixer.observer.disconnect();
+            wordFixer.board = board;
+            wordFixer.tiles = null;
+            if (board) wordFixer.observer.observe(board, { subtree: true, characterData: true,
+                childList: true, attributeFilter: ["aria-pressed"] });
+        }
+        if (board?.querySelector('[aria-pressed="true"]')) return;
+        const tiles = board ? [...board.children] : [];
+        const letters = tiles.map(tile => tile.textContent.toUpperCase().replace(/\s/g, " ")).join("");
+        if (letters === wordFixer.letters && wordFixer.tiles?.length === tiles.length &&
+            wordFixer.tiles.every((tile, i) => tile === tiles[i])) return;
+        wordFixer.tiles = tiles;
+        wordFixer.letters = letters;
+        clearWordMarks();
+        hint.replaceChildren();
+        hint.removeAttribute("title");
+        const target = letters.includes(" ") ? wordFixer.answer : wordFixer.answer.replace(/ /g, "");
+        if (tiles.length !== letters.length || letters.length !== target.length || wordKey(letters) !== wordKey(target)) return;
+        const move = nextWordDrag(letters, target, wordFixer.cursor);
+        if (!move) {
+            hint.textContent = "In order";
+            return;
+        }
+        const { from, to, count } = move;
+        tiles[from].dataset.ctFix = "pick";
+        tiles[to].dataset.ctFix = "drop";
+        // The draggable row shifts under the pointer. Mark the fixed slot too.
+        const slots = board.parentElement.querySelector('ul[class*="lists-background"]');
+        if (slots?.children.length === tiles.length) slots.children[to].dataset.ctFix = "slot";
+        const pick = createElement("b", { class: "ctFixPick" });
+        pick.textContent = `${letters[from] === " " ? "Space" : letters[from]} #${from + 1}`;
+        const drop = createElement("b", { class: "ctFixDrop" });
+        drop.textContent = `#${to + 1}`;
+        hint.append("Drag ", pick, " to ", drop, ` · ${count} drag${count === 1 ? "" : "s"} left`);
+        hint.title = "F focuses the gold tile. Use the game's controls to move it.";
+    }
+
+    function focusWordTile(event) {
+        if (event.key !== "f" || event.repeat || event.defaultPrevented || event.isComposing ||
+            event.altKey || event.ctrlKey || event.metaKey || event.shiftKey) return;
+        const board = wordFixer?.board;
+        if (!board || board.querySelector('[aria-pressed="true"]')) return;
+        if (event.target.isContentEditable || (event.target !== document.body && !wordFixer.tiles?.includes(event.target))) return;
+        board.querySelector('[data-ct-fix="pick"]')?.focus({ preventScroll: true });
+    }
+
+    function rememberDrop(event) {
+        const board = wordFixer?.board;
+        if (!board || !board.querySelector('[aria-pressed="true"]')) return;
+        const rect = board.getBoundingClientRect();
+        if (rect.width && event.clientX >= rect.left && event.clientX <= rect.right) {
+            wordFixer.cursor = (event.clientX - rect.left) * board.children.length / rect.width - 0.5;
+        }
+    }
+
+    function renderWordFixer() {
+        if (!document.querySelector(".ct-wrap")) return;
+        if (!document.querySelector(".ctHelperGameBox")) gameHelper.start();
+        const content = document.querySelector(".ctHelperGameBox .hardyGameBoxContent");
+        const solution = wordFixer.answer;
+        const answer = createElement("strong", { class: solution ? "ctHelperSuccess" : "ctHelperError" });
+        answer.textContent = solution || "No match in the helper's word list.";
+        const panel = createElement("div", { class: "ctFixPanel" });
+        panel.append(answer);
+        if (solution) panel.append(createElement("span", { class: "ctFixHint", role: "status" }));
+        content.replaceChildren(panel);
+        wordFixer.tiles = null;
+        updateWordBoard();
+    }
+
     const gameHelper = {
         "state": "Inactive",
         "html": "",
@@ -450,27 +572,6 @@
                 reference.parentNode.insertBefore(node, reference);
             }
             document.querySelector(".ctHelperGameBox").innerHTML = `<div class="hardyCTHeader">${this.state} Helper</div><div class="hardyGameBoxContent"></div>`;
-        },
-        "fixWord": function () {
-            if (metadata.settings.games.wordFix) {
-                const jumbled = metadata.settings.games.wordFix;
-                metadata.settings.games.wordFix = false;
-                let wordSolution = null;
-                for (const word of wordList) {
-                    if (sortWord(word) === sortWord(jumbled)) {
-                        wordSolution = word.toUpperCase();
-                        break;
-                    }
-                }
-                if (!wordSolution) {
-                    wordSolution = "No match in the helper's word list.";
-                    this.html = `<label class="ctHelperError">${wordSolution}</label>`;
-                    this.update();
-                } else {
-                    this.html = `<label class="ctHelperSuccess">${wordSolution}</label>`;
-                    this.update();
-                }
-            }
         },
         "update": function () {
             const node = document.querySelector(".hardyGameBoxContent");
@@ -486,7 +587,11 @@
                 node.remove();
             }
             if (this.state === "Word Fixer") {
-                metadata.settings.games.wordFix = false;
+                wordFixer?.observer.disconnect();
+                document.removeEventListener("keydown", focusWordTile);
+                document.removeEventListener("pointerup", rememberDrop, true);
+                clearWordMarks();
+                wordFixer = null;
             } else if (this.state === "Hangman") {
                 hangman = null;
                 for (const key of document.querySelectorAll("li[data-ct-hangman]")) delete key.dataset.ctHangman;
@@ -1621,11 +1726,14 @@
             gameHelper.stop();
             mapGuide?.remove();
             guideTarget = null;
-            if (!document.querySelector(".ct-wrap")) return;
             const gameType = body.gameType;
-            if (gameType === "gameWordFixer" && saved.checkbox.word_fixer === "yes" && data.progress?.word) {
+            if (gameType === "gameWordFixer" && saved.checkbox.word_fixer === "yes" && typeof data.progress?.word === "string") {
                 gameHelper.state = "Word Fixer";
-                gameHelper.start();
+                wordFixer = { observer: new MutationObserver(updateWordBoard) };
+                document.addEventListener("keydown", focusWordTile);
+                document.addEventListener("pointerup", rememberDrop, true);
+            } else if (!document.querySelector(".ct-wrap")) {
+                return;
             } else if (gameType === "gameHangman" && saved.checkbox.hangman === "yes" && Array.isArray(data.progress?.words)) {
                 startHangman(data.progress.words);
                 return;
@@ -1639,9 +1747,12 @@
                 garlandStart = setTimeout(() => gameHelper.garlandAssembleSolve(data), 500);
             }
         }
-        if (gameHelper.state === "Word Fixer" && typeof data.progress?.word === "string") {
-            metadata.settings.games.wordFix = data.progress.word;
-            gameHelper.fixWord();
+        if (wordFixer && body?.action === "leave") {
+            gameHelper.stop();
+        } else if (wordFixer && typeof data.progress?.word === "string") {
+            clearWordMarks();
+            wordFixer.answer = fixerWords.get(wordKey(data.progress.word));
+            renderWordFixer();
         } else if (hangman && body?.gameType === "gameHangman") {
             updateHangman(body, data);
         }
@@ -1870,6 +1981,10 @@
             highlightNPC(root);
             placeMapGuide(root);
             if (chest && !document.querySelector(".ctHelperGameBox")) renderChest();
+            if (wordFixer) {
+                if (!document.querySelector(".ctFixPanel")) renderWordFixer();
+                else updateWordBoard();
+            }
             if (hangman) {
                 if (!document.querySelector(".ctHelperGameBox")) renderHangman();
                 else updateHangmanBoard();
@@ -2044,11 +2159,6 @@
                 window.location.reload();
             });
         }
-    }
-    function sortWord(word) {
-        const array = word.toUpperCase().split("");
-        array.sort();
-        return array.join("");
     }
     //garland assemble utilities
 
@@ -2247,6 +2357,18 @@
         // General
         GM_addStyle(`.ct-user-wrap .user-map:before { display: none; }
 .hardyGameBoxContent { background-color: #f2f2f2; border: 1px solid #ccc; border-radius: 0 0 10px 10px; max-height: 150px; margin-bottom: 5px; padding: 10px; }
+.ctFixPanel { display:flex; flex-wrap:wrap; align-items:center; gap:4px 14px; font:14px/24px sans-serif; }
+.ctFixPanel strong { font-size:17px; letter-spacing:1px; }
+.ctFixHint { white-space:nowrap; min-height:24px; font-size:13px; }
+@media (max-width:540px) { .ctFixHint { flex-basis:100%; } }
+.ctFixHint b { padding:3px 6px; border-radius:4px; color:#142334; }
+.ctFixPanel:has(.ctFixPick)::after { content:"F to focus"; margin-left:auto; font-size:12px; opacity:.85; }
+@media (max-width:540px), (pointer:coarse) { .ctFixPanel:has(.ctFixPick)::after { display:none; } }
+.ctFixPick { background:#ffda62; }
+.ctFixDrop { background:#7ce1fa; }
+.ct-wrap li[data-ct-fix="pick"] { background:#ffda62 !important; color:#142334 !important; text-shadow:none !important; box-shadow:inset 0 0 0 2px #fff1b8; }
+.ct-wrap ul:not(:has([aria-pressed=true])) > li[data-ct-fix="drop"] { box-shadow:inset 0 0 0 4px #7ce1fa !important; }
+.ct-wrap li[data-ct-fix="slot"] { outline:3px solid #7ce1fa; outline-offset:1px; }
 .ctHangman { font:13px/1.5 sans-serif; color:#172431; }
 .ctHangmanSummary { display:flex; flex-wrap:wrap; align-items:center; gap:4px 14px; }
 .ctHangmanSummary label { display:inline-flex; align-items:center; gap:4px; cursor:pointer; }
