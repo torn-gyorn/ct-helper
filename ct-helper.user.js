@@ -1,7 +1,7 @@
 // ==UserScript==
 // @name         Christmas Town Helper
 // @namespace    hardy.ct.helper
-// @version      3.2.1
+// @version      3.3.0
 // @description  Live directions to Christmas Town finds, combination chest suggestions, prize tracking and minigame helpers.
 // @author       Hardy [2131687] — Changes made by Gyorn
 // @match        https://www.torn.com/christmas_town.php*
@@ -25,6 +25,9 @@
     let mapGuide;
     let latestMap = 0;
     let latestInventory = 0;
+    const trail = new Map();
+    let trailMapId;
+    let trailStart = 0;
     let saved;
     let cdForTypingGame;
     let garlandStart;
@@ -483,6 +486,13 @@
             if (!["move", "initMap", "miniGameAction", "openChest"].includes(action)) return result;
 
             const id = ++sequence;
+            if (action === "initMap") {
+                // A move can finish before initMap. Keep those steps on the new map.
+                saveTrail();
+                trail.clear();
+                trailMapId = null;
+                trailStart = id;
+            }
             result.then(async response => {
                 if (!response.ok || !response.body) return;
                 const data = await response.clone().json().catch(() => null);
@@ -529,6 +539,7 @@
     function handleMap(map, id, action) {
         // Late responses can still contain finds, but must not rewind the map.
         recordPrizes(map.cellEvent?.prizes, map.trigger);
+        if (id >= trailStart) trackTrail(map, action);
         // Inventory is usually sent with initMap only. A faster move can arrive first.
         if (id > latestInventory && Array.isArray(map.inventory)) {
             latestInventory = id;
@@ -556,6 +567,103 @@
             }
         }
         renderMap();
+    }
+
+    // Store only coordinates and event types. Avoid serializing the whole
+    // trail on every step; save when leaving the page or starting another map.
+    function saveTrail() {
+        if (!trailMapId || !trail.size) return;
+        try {
+            sessionStorage.setItem(`ctHelperTrail:${trailMapId}`, JSON.stringify([...trail.values()]));
+        } catch { /* Keep working in memory when storage is disabled or full. */ }
+    }
+
+    function trackTrail(map, action) {
+        if (action === "initMap") {
+            trailMapId = map.map?.id;
+            if (trailMapId) {
+                try {
+                    const points = JSON.parse(sessionStorage.getItem(`ctHelperTrail:${trailMapId}`));
+                    if (Array.isArray(points)) {
+                        for (const point of points) {
+                            if (!trail.get(`${point?.x},${point?.y}`)?.event) markTile(point, point?.event);
+                        }
+                    }
+                } catch { /* An unreadable trail must not stop live tracking. */ }
+            }
+            if (Array.isArray(map.steps)) {
+                for (const step of map.steps) markTile(step?.position);
+            }
+        }
+        // Ordinary "You walk ..." updates are speed triggers.
+        const event = [map.cellEvent?.type, map.trigger?.type].find(
+            type => typeof type === "string" && type.trim() && type !== "speed"
+        ) || (map.trigger?.item ? "Item" : map.cellEvent?.prizes?.length ? "Prize" : "");
+        markTile(map.position, event);
+    }
+
+    function markTile(position, event) {
+        const { x, y } = position ?? {};
+        if (!Number.isInteger(x) || !Number.isInteger(y)) return;
+        if (typeof event !== "string") event = "";
+        const key = `${x},${y}`;
+        if (!trail.has(key) || event) trail.set(key, { x, y, event });
+    }
+
+    function addTrailPanel(box) {
+        const panel = createElement("details", { class: "ctTrail" });
+        panel.innerHTML = `<summary>Trail map</summary>
+            <div class="ctTrailBody">
+                <canvas width="480" height="300" role="img" aria-label="Visited tiles. North is up."></canvas>
+                <div><strong class="ctTrailStats"></strong>
+                    <p class="ctTrailLegend"><span>You</span><span>Visited</span><span>Past event</span></p>
+                    <div class="ctTrailEvents"></div>
+                </div>
+            </div>`;
+        panel.addEventListener("toggle", () => renderTrail(panel));
+        box.querySelector(".hardyCTContent").append(panel);
+    }
+
+    function renderTrail(panel) {
+        if (!panel?.open) return;
+        const canvas = panel.querySelector("canvas");
+        const ctx = canvas.getContext("2d");
+        const { width, height } = canvas;
+        ctx.clearRect(0, 0, width, height);
+        const events = panel.querySelector(".ctTrailEvents");
+        events.replaceChildren();
+        const stats = panel.querySelector(".ctTrailStats");
+        if (!trail.size) {
+            stats.textContent = "Waiting for a map position";
+            return;
+        }
+        let minX = Infinity, minY = Infinity, maxX = -Infinity, maxY = -Infinity;
+        const marked = [];
+        for (const point of trail.values()) {
+            minX = Math.min(minX, point.x);
+            minY = Math.min(minY, point.y);
+            maxX = Math.max(maxX, point.x);
+            maxY = Math.max(maxY, point.y);
+            if (point.event) marked.push(point);
+        }
+        const scale = Math.min(30, (width - 32) / (maxX - minX + 1), (height - 32) / (maxY - minY + 1));
+        const originX = (width - (minX + maxX) * scale) / 2;
+        const originY = (height + (minY + maxY) * scale) / 2;
+        function draw({ x, y }, size, color) {
+            ctx.fillStyle = color;
+            ctx.fillRect(originX + x * scale - size / 2, originY - y * scale - size / 2, size, size);
+        }
+        for (const point of trail.values()) draw(point, Math.max(2, scale - 2), "#4188bf");
+        for (const point of marked) {
+            draw(point, Math.max(12, scale - 2), "#ffd166");
+            const row = document.createElement("p");
+            const name = point.event.replace(/^game(?=[A-Z])/, "").replace(/([a-z])([A-Z])/g, "$1 $2");
+            row.textContent = `${name} · ${point.x}, ${point.y}`;
+            events.append(row);
+        }
+        if (playerPosition) draw(playerPosition, Math.max(8, scale * 0.55), "#fff");
+        stats.textContent = `${trail.size} visited · ${marked.length} event tile${marked.length === 1 ? "" : "s"}`;
+        if (!marked.length) events.textContent = "No events recorded on this map yet.";
     }
 
     function handleMinigame(body, data) {
@@ -675,7 +783,8 @@
         }
         const layer = root.querySelector(".items-layer");
         const tile = layer?.querySelector(".ct-item");
-        const map = root.querySelector(".ct-wrap") || root.closest(".ct-wrap");
+        const viewport = root.querySelector(".map-overview");
+        const map = viewport || root.querySelector(".ct-wrap") || root.closest(".ct-wrap");
         if (!map && !tile) {
             mapGuide?.remove();
             return;
@@ -698,12 +807,13 @@
             return;
         }
         if (mapGuide.parentNode !== parent) parent.append(mapGuide);
-        mapGuide.classList.toggle("ctCompass", !aligned);
+        mapGuide.classList.toggle("ctCompass", !aligned && !viewport);
         if (!aligned && getComputedStyle(map).position === "static") map.classList.add("ctGuideHost");
         const radius = Math.min(1.15, guideTarget.distance * 0.6) * cell;
-        mapGuide.style.setProperty("--ct-radius", aligned ? `${radius}px` : "0px");
-        mapGuide.style.left = aligned ? `${(Number(playerPosition.x) + 0.5) * cell}px` : "30px";
-        mapGuide.style.top = aligned ? `${(0.5 - Number(playerPosition.y)) * cell}px` : "30px";
+        mapGuide.style.setProperty("--ct-radius", aligned || viewport ? `${radius}px` : "0px");
+        const fallback = viewport ? "50%" : "30px";
+        mapGuide.style.left = aligned ? `${(Number(playerPosition.x) + 0.5) * cell}px` : fallback;
+        mapGuide.style.top = aligned ? `${(0.5 - Number(playerPosition.y)) * cell}px` : fallback;
     }
 
     function renderMap() {
@@ -768,9 +878,10 @@
         }
         showList(".hardyNearbyItems", "Nearby Items", items);
         showList(".hardyNearbyChests", "Nearby Chests", chests);
+        renderTrail(box.querySelector(".ctTrail"));
         if (latestInventory) {
-            box.querySelector(".ctHelperSpawnRate").textContent = `You have a spawn rate bonus of ${metadata.cache.spawn_rate}%.`;
-            box.querySelector(".ctHelperSpeedRate").textContent = `You have a speed rate bonus of ${metadata.cache.speed_rate}%.`;
+            box.querySelector(".ctHelperSpawnRate").textContent = `Spawn +${metadata.cache.spawn_rate}%`;
+            box.querySelector(".ctHelperSpeedRate").textContent = `Speed +${metadata.cache.speed_rate}%`;
         }
     }
 
@@ -787,6 +898,7 @@
                 settings.type = "button";
                 settings.setAttribute("aria-label", "Christmas Town Helper preferences");
                 settings.addEventListener("click", createPreferencesBox);
+                addTrailPanel(newBox);
                 renderMap();
             }
             highlightItems(root);
@@ -816,58 +928,21 @@
         }
     }
     function highlighter_css() {
-        const to_be_highlighted_items = [];
-        const array = [];
-        for (const element of ["items", "gold_chest", "combo_chest", "silver_chest", "bronze_chest", "chest_keys"]) {
-            if (saved.checkbox[element] === "yes") {
-                to_be_highlighted_items.push(`.items-layer .ct-item[data-ct-highlight="${element}"]`);
-                array.push(element);
+        // Torn positions a zero-sized NPC anchor at the top left of a 30px sprite.
+        // Animate only the ring, leaving the sprite and its click target untouched.
+        const colors = ["items", "gold_chest", "combo_chest", "silver_chest", "bronze_chest", "chest_keys"]
+            .map(key => `.ct-item[data-ct-highlight="${key}"] { --ct-ring: ${saved.color[`color_${key}`]}; }`);
+        GM_addStyle(`${colors.join("\n")}
+            .ct-user[npctype="santa"] { --ct-ring: ${saved.color.color_highlight_santa}; }
+            .ct-user[npctype="other"] { --ct-ring: ${saved.color.color_highlight_npc}; }
+            .ct-user[npctype]::before, .items-layer .ct-item[data-ct-highlight]::after {
+                content: ""; position: absolute; inset: 0; pointer-events: none;
+                box-sizing: border-box; border: 3px solid var(--ct-ring); border-radius: 50%;
+                box-shadow: inset 0 0 0 1px #152536ba; z-index: 1;
+                animation: 1.5s ease-in-out infinite ct-helper-pulse;
             }
-        }
-        if (to_be_highlighted_items.length > 0) {
-            const elementsAll = to_be_highlighted_items.join(", ");
-            const styleAll = ` {
-                position: absolute;
-                border-radius: 50%;
-                animation: 2s ease-in-out infinite ct-helper-pulse;
-            }
-            @keyframes ct-helper-pulse {
-                0%, 100% {
-                    transform: scale(1);
-                    opacity: .5;
-                }
-                50% {
-                    transform: scale(1.8);
-                    opacity: .8;
-                }
-            }`;
-            let styleString = ``;
-            for (const element of array) {
-                const color = saved.color[`color_${element}`];
-                styleString += `
-                .items-layer .ct-item[data-ct-highlight="${element}"] {
-                    border: 10px solid ${color};
-                }`;
-            }
-            styleString += `${elementsAll} ${styleAll}`;
-            GM_addStyle(styleString);
-        }
-        const to_be_highlighted_npcs = [];
-        if (saved.checkbox["highlight_santa"] === "yes") {
-            to_be_highlighted_npcs.push(".ct-user[npctype='santa']");
-        }
-        if (saved.checkbox["highlight_npc"] === "yes") {
-            to_be_highlighted_npcs.push(".ct-user[npctype='other']");
-        }
-        if (to_be_highlighted_npcs.length > 0) {
-            const elementsAll = to_be_highlighted_npcs.join(", ");
-            const styleAll = '{position:relative;z-index:10}';
-            let styleString = `${elementsAll} ${styleAll}`;
-            styleString += `.ct-user[npctype='santa']::before, .ct-user[npctype='other']::before `;
-            styleString += ` {content:"";position:absolute;top:50%;left:50%;width:70px;height:70px;border-radius:50%;transform:translate(-50%,-50%);animation:1.5s ease-in-out infinite pulse-santa;pointer-events:none} @keyframes pulse-santa{0%,100%{transform:translate(-50%,-50%) scale(1);opacity:.8}50%{transform:translate(-50%,-50%) scale(1.8);opacity:.4}}`;
-            styleString += `.ct-user[npctype='santa']::before {border: 30px solid ${saved.color["color_highlight_santa"]};} .ct-user[npctype='other']::before {border: 30px solid ${saved.color["color_highlight_npc"]};}`;
-            GM_addStyle(styleString);
-        }
+            .ct-user[npctype]::before { width: 30px; height: 30px; }
+            @keyframes ct-helper-pulse { 50% { opacity: .65; transform: scale(.88); } }`);
     }
 
     function highlightNPC(root) {
@@ -1229,7 +1304,17 @@
 .hardyNearbyItems .content, .hardyNearbyChests .content { padding: 10px; border-radius: 5px; text-align: left; font-size: 0.9em; line-height: 1.3; overflow-y: auto; max-height: 80px; }
 .ctHelperSuccess { color: green; font-weight: bold; }
 .hardyCTContent > div:first-child { display: flex; align-items: center; justify-content: space-between; }
-.hardyCTContent > div:first-child > div { text-align: center; flex-grow: 1; }
+.hardyCTContent > div:first-child > div { display:flex; flex-wrap:wrap; justify-content:center; gap:2px 16px; }
+.ctTrail { margin-top:6px; font-size:13px; line-height:1.5; }
+.ctTrail summary { cursor:pointer; font-weight:bold; text-align:center; }
+.ctTrailBody { display:flex; flex-wrap:wrap; align-items:center; gap:12px; padding:8px; margin-top:5px; background:#142334; color:#f6fafc; border-radius:7px; }
+.ctTrail canvas { flex:1 1 220px; width:100%; min-width:0; max-width:270px; background:#0a1725; border-radius:5px; }
+.ctTrailBody > div { flex:1 1 220px; min-width:0; }
+.ctTrailLegend { display:flex; flex-wrap:wrap; gap:10px; }
+.ctTrailLegend span::before { content:""; display:inline-block; width:9px; height:9px; margin-right:4px; background:white; }
+.ctTrailLegend span:nth-child(2)::before { background:#4188bf; }
+.ctTrailLegend span:nth-child(3)::before { background:#ffd166; }
+.ctTrailEvents { margin-top:6px; max-height:96px; overflow:auto; overflow-wrap:anywhere; color:#cbdcea; }
 
 body.dark-mode .hardyCTHeader { background-color: #191919; }
 body.dark-mode .hardyCTBox { background-color: #333; border: 1px solid #444; }
@@ -1318,7 +1403,7 @@ body.dark-mode .ctRecordLink { color: #4ba3ff; }
 }
 .ctGuideArrow svg { display: block; width: 100%; height: 100%; }
 .ctFollowing .ctGuideArrow, .ctGuideArrow.ctMapGuide { color: #ffe245; }
-.ct-wrap.ctGuideHost { position: relative; }
+.ct-wrap.ctGuideHost, .map-overview.ctGuideHost { position: relative; }
 .ctGuideArrow.ctMapGuide {
     position: absolute; z-index: 30; width: 30px; height: 30px;
     transform: translate(-50%, -50%) rotate(var(--ct-angle)) translateY(calc(-1 * var(--ct-radius)));
@@ -1351,7 +1436,7 @@ body.dark-mode .ctChest { color:#f4f6fa; }
 .ctChestRestore :is(input,select,button) { padding:4px; color:#172431; background:white; border:1px solid #8295a6; border-radius:4px; }
 .ctChestRestore button { cursor:pointer; }
 @media (prefers-reduced-motion: reduce) {
-    .items-layer .ct-item[data-ct-highlight], .ct-user[npctype]::before { animation: none !important; }
+    .items-layer .ct-item[data-ct-highlight]::after, .ct-user[npctype]::before { animation: none !important; }
 }`);
     }
 
@@ -2240,6 +2325,7 @@ body.dark-mode .ctChest { color:#f4f6fa; }
     const showFinds = location.href.includes("page=ctitemsFound");
     if (!showFinds) {
         createStorage();
+        window.addEventListener("pagehide", saveTrail);
         observeFetch();
     }
     function mount() {

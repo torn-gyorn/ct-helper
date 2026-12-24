@@ -6,6 +6,12 @@ Open Christmas Town in Torn. The yellow arrow points to the nearest item, key, o
 
 If you're using the local 3.1.0 build, install this version once to enable updates from this repository. Keep only one copy of the helper enabled.
 
+## Trail map
+
+Expand **Trail map** to see your position in white, visited tiles in blue, and past events in gold. North is up. The list gives the latest recorded event type and coordinates for each marked tile. An event may have ended or moved.
+
+The helper uses recent steps and events Torn sends during play. It skips routine walking messages and makes no extra game requests. Unexplored tiles and hidden triggers remain unknown. Each map's trail stays in this tab's session storage across reloads when available.
+
 ## Combination chests
 
 Open a combination chest and enter your guesses in Torn. The helper starts with `123`, then uses the colors from your actual guesses to narrow down the 729 possible codes. Digits can repeat. Red means absent, yellow means the digit belongs in another slot, and green means the position is correct.
@@ -18,6 +24,6 @@ Original script by Hardy [2131687]. Changes made by Gyorn.
 
 ## Development
 
-The browser tests require Node.js 20+, Chrome, and `playwright-core`. Run `node --test ct-helper.test.cjs` with `playwright-core` installed. Tests use simulated Torn responses.
+The browser tests require Node.js 20+, Chrome, and `playwright-core`. Install the development dependency with `npm install --no-save --no-package-lock playwright-core@1.66.1`, then run `node --test ct-helper.test.cjs`. Tests use simulated Torn responses.
 
 `ct-diagnostics.user.js` is an optional diagnostic script. Its Tampermonkey menu command displays a local report of request types, response field types, and page element counts.

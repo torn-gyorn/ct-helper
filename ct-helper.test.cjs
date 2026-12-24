@@ -104,11 +104,21 @@ test('early map response, delayed DOM, remount, highlights, settings and bonus r
             <div class="ct-user npc"><svg fill="#fa5b27"></svg></div><div class="ct-user npc"></div></div>`;
     });
     await page.waitForSelector('[npctype=santa]', { state: 'attached' });
+    const ring = (selector, pseudo) => page.locator(selector).evaluate((el, pseudo) => {
+        const style = getComputedStyle(el, pseudo);
+        return [style.width, style.height, style.boxSizing, style.pointerEvents, style.borderTopWidth];
+    }, pseudo);
+    assert.deepEqual(await ring('[npctype=santa]', '::before'), ['30px', '30px', 'border-box', 'none', '3px']);
     assert.match(await page.innerText('.hardyNearbyChests'), /Gold Chest/);
     await page.locator('.ct-item').evaluate(el => { el.innerHTML = '<img src="/chests/2.gif">'; });
     await page.waitForSelector('[data-ct-highlight=silver_chest]', { state: 'attached' });
     await page.locator('.ct-item img').evaluate(img => { img.src = '/keys/gold.png'; });
     await page.waitForSelector('[data-ct-highlight=chest_keys]', { state: 'attached' });
+    await page.locator('.ct-item').evaluate(el => {
+        el.style.cssText = 'position:absolute;width:30px;height:30px';
+    });
+    assert.deepEqual(await ring('.ct-item', '::after'), ['30px', '30px', 'border-box', 'none', '3px']);
+    assert.equal(await page.locator('.ct-item').evaluate(el => el.offsetWidth), 30);
     await page.evaluate(() => {
         document.querySelector('.ctRecordLink').click();
         document.querySelector('.ctRecordLink').click();
@@ -151,6 +161,8 @@ test('late map response still records a prize without restoring stale items', as
         'Golden Key at 3, 4\n1 right · 1 down', 'Mystery Gift at 10, 9\n8 right · 4 up'
     ]);
     assert.match(await page.textContent('.ctHelperSpawnRate'), /12%/);
+    await page.click('.ctTrail summary');
+    await page.waitForFunction(() => document.querySelector('.ctTrailStats').textContent === '2 visited · 1 event tile');
 });
 
 test('map arrow tracks movement, pins a chest, marks arrival and falls back to the nearest find', async t => {
@@ -194,6 +206,85 @@ test('map arrow tracks movement, pins a chest, marks arrival and falls back to t
     await page.evaluate(() => move(2, 5, []));
     await page.waitForSelector('.ctMapGuide', { state: 'detached' });
     assert.equal(await page.locator('.ctGuideRow').count(), 0);
+});
+
+test('trail uses reported steps and events, ignores walking and resets on map changes', async t => {
+    const page = await setup(t);
+    await page.evaluate(() => {
+        document.querySelector('#christmastownroot').innerHTML = '<div class="appCTContainer"></div>';
+        const position = { x: 180, y: -432 };
+        return send('initMap', { mapData: { map: { id: 'a' }, position,
+            steps: [{ position }, { position: { x: 180, y: -433 } }, null],
+            objects: [{ position: { x: 181, y: -432 } }]
+        } });
+    });
+    await page.click('.ctTrail summary');
+    const stats = count => page.waitForFunction(text =>
+        document.querySelector('.ctTrailStats').textContent === text, count);
+    await stats('2 visited · 0 event tiles');
+    const move = (x, trigger, cellEvent) => page.evaluate(data => send('move', { mapData: data }),
+        { position: { x, y: -432 }, trigger, cellEvent });
+    await move(179, { type: 'speed' });
+    await stats('3 visited · 0 event tiles');
+    await move(178, { type: 'speed' }, { type: 'gameSnowball' });
+    await stats('4 visited · 1 event tile');
+    await move(179, { type: 'speed' });
+    await page.waitForFunction(() => {
+        const ctx = document.querySelector('.ctTrail canvas').getContext('2d');
+        const rgb = (x, y) => Array.from(ctx.getImageData(x, y, 1, 1).data).slice(0, 3).join();
+        return rgb(210, 135) === '255,209,102' && rgb(240, 135) === '255,255,255' &&
+            rgb(270, 165) === '65,136,191';
+    });
+    await move(178, { type: 'speed' });
+    await move(177, { type: '<b>Event</b>' });
+    await stats('5 visited · 2 event tiles');
+    assert.deepEqual(await page.locator('.ctTrailEvents p').allTextContents(),
+        ['Snowball · 178, -432', '<b>Event</b> · 177, -432']);
+    assert.equal(await page.locator('.ctTrailEvents b').count(), 0);
+    await page.evaluate(() => send('initMap', { mapData: { map: { id: 'b' }, position: { x: 0, y: 0 } } }));
+    await stats('1 visited · 0 event tiles');
+    assert.equal(await page.locator('.ctTrailEvents p').count(), 0);
+    await page.evaluate(() => send('initMap', { mapData: { map: { id: 'a' }, position: { x: 180, y: -432 } } }));
+    await stats('5 visited · 2 event tiles');
+});
+
+test('trail survives a tab reload and handles a corrupted map entry', async t => {
+    const page = await setup(t, { head: `<script>
+        send('initMap', { mapData: { map: { id: 'town' }, position: { x: 0, y: 0 } } });
+        document.addEventListener('DOMContentLoaded', () => {
+            document.querySelector('#christmastownroot').innerHTML = '<div class="appCTContainer"></div>';
+        });
+    </script>` });
+    await page.click('.ctTrail summary');
+    await page.evaluate(() => send('move', { mapData: {
+        position: { x: 1, y: 0 }, trigger: { type: 'gate', message: 'unneeded text' }
+    } }));
+    await page.waitForSelector('.ctTrailEvents p');
+    await page.reload();
+    await page.click('.ctTrail summary');
+    assert.equal(await page.innerText('.ctTrailEvents p'), 'gate · 1, 0');
+    const stored = await page.evaluate(() => JSON.parse(sessionStorage.getItem('ctHelperTrail:town')));
+    assert.deepEqual(stored, [{ x: 0, y: 0, event: '' }, { x: 1, y: 0, event: 'gate' }]);
+    await page.evaluate(() => {
+        sessionStorage.setItem('ctHelperTrail:other', '{');
+        return send('initMap', { mapData: { map: { id: 'other' }, position: { x: 12, y: 30 } } });
+    });
+    await page.waitForFunction(() => document.querySelector('.ctTrailStats').textContent === '1 visited · 0 event tiles');
+});
+
+test('arrow uses the center of the 11-by-11 map before any item sprites appear', async t => {
+    const page = await setup(t);
+    await page.evaluate(() => {
+        document.querySelector('#christmastownroot').innerHTML = `<div class="appCTContainer">
+            <div class="ct-wrap"><div class="map-overview" style="width:330px;height:330px"></div></div></div>`;
+        return send('initMap', { mapData: { position: { x: 180, y: -432 },
+            items: [{ image: { url: '/gift' }, position: { x: 181, y: -432 } }]
+        } });
+    });
+    const arrow = await page.locator('.map-overview > .ctMapGuide').boundingBox();
+    const map = await page.locator('.map-overview').boundingBox();
+    assert.equal(arrow.x + arrow.width / 2 - map.x, 183);
+    assert.equal(arrow.y + arrow.height / 2 - map.y, 165);
 });
 
 test('minigame Request bodies, game cleanup and successful chest tracking', async t => {
